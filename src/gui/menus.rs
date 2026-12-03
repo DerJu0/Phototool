@@ -268,7 +268,9 @@ impl App {
                     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ink);
                     v.widgets.open.weak_bg_fill = Color32::from_black_alpha(50);
                 }
-                ui.horizontal(|ui| {
+                // Umbrechen statt überlaufen – sonst wird das Raster mit verbreitert
+                ui.set_max_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
                     let (key, _) = ui.allocate_exact_size(egui::vec2(30.0, 24.0), egui::Sense::hover());
                     ui.painter().rect_filled(key, 0.0, super::theme::INK);
                     ui.painter().text(key.center(), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(14.0), super::theme::accent());
@@ -277,6 +279,19 @@ impl App {
                             .monospace()
                             .strong(),
                     );
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("✖  AUSWAHL AUFHEBEN").strong().color(super::theme::accent()))
+                                .fill(super::theme::INK)
+                                .min_size(egui::vec2(0.0, 24.0)),
+                        )
+                        .on_hover_text(
+                            "Auswahl aufheben (Esc)\n\nUmschalt + Klick: Bereich wählen\nStrg + Klick: einzeln hinzufügen/entfernen\nRechtsklick: weitere Aktionen",
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::ClearSelection);
+                    }
                     ui.separator();
                     ui.menu_button("🏷 Kategorie", |ui| {
                         for c in &self.categories {
@@ -348,17 +363,7 @@ impl App {
                     if ui.button("📦 Verschieben …").clicked() {
                         actions.push(Action::AskCopySelection(ExportMode::Move));
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button("✖")
-                            .on_hover_text(
-                                "Auswahl aufheben (Esc)\n\nUmschalt + Klick: Bereich wählen\nStrg + Klick: einzeln hinzufügen/entfernen\nRechtsklick: weitere Aktionen",
-                            )
-                            .clicked()
-                        {
-                            actions.push(Action::ClearSelection);
-                        }
-                    });                });
+                });
             });
         ui.add_space(6.0);
     }

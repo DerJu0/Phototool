@@ -1334,6 +1334,13 @@ impl App {
                     .weak(),
                 );
             }
+            if ui
+                .button("✖  Auswahl aufheben")
+                .on_hover_text("Esc")
+                .clicked()
+            {
+                actions.push(Action::ClearSelection);
+            }
         }
 
         // ---- Bewertung & Farbmarke
