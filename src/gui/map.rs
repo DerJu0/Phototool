@@ -505,7 +505,8 @@ impl MapView {
             self.rebuild_clusters(cz);
         }
         let s = 2f64.powf(self.zoom - cz);
-        let accent = v.selection.bg_fill;
+        let accent = super::theme::YELLOW;
+        let ink = super::theme::INK;
         let hover = resp.hover_pos();
         let mut hovered: Option<usize> = None;
         for (i, c) in self.clusters.iter().enumerate() {
@@ -521,19 +522,21 @@ impl MapView {
             if is_hover {
                 hovered = Some(i);
             }
-            painter.circle_filled(
-                p,
-                r + 5.0,
-                accent.gamma_multiply(if is_hover { 0.55 } else { 0.3 }),
+            // Quadratische Marker: harter Schatten, gelbe Fläche, Tintenrahmen
+            let sq = Rect::from_center_size(p, vec2(r * 2.0, r * 2.0));
+            painter.rect_filled(
+                sq.translate(vec2(3.0, 3.0)),
+                0.0,
+                Color32::from_black_alpha(90),
             );
-            painter.circle_filled(p, r, accent);
-            painter.circle_stroke(p, r, Stroke::new(2.0_f32, Color32::WHITE));
+            painter.rect_filled(sq, 0.0, if is_hover { ink } else { accent });
+            painter.rect_stroke(sq, 0.0, Stroke::new(2.0_f32, ink), egui::StrokeKind::Inside);
             painter.text(
                 p,
                 Align2::CENTER_CENTER,
                 abbreviate(c.count),
-                FontId::proportional(if c.count >= 1000 { 11.0 } else { 12.5 }),
-                Color32::WHITE,
+                FontId::monospace(if c.count >= 1000 { 10.5 } else { 12.0 }),
+                if is_hover { accent } else { ink },
             );
         }
         if let Some((lat, lon)) = self.highlight {
@@ -542,14 +545,14 @@ impl MapView {
                 rect.left() + (hx - left) as f32,
                 rect.top() + (hy - top) as f32,
             );
-            let red = Color32::from_rgb(235, 64, 52);
+            let red = ink;
             painter.add(egui::Shape::convex_polygon(
                 vec![p, p + vec2(-8.0, -14.0), p + vec2(8.0, -14.0)],
                 red,
                 Stroke::NONE,
             ));
             painter.circle_filled(p + vec2(0.0, -18.0), 10.0, red);
-            painter.circle_filled(p + vec2(0.0, -18.0), 4.0, Color32::WHITE);
+            painter.circle_filled(p + vec2(0.0, -18.0), 5.0, accent);
         }
 
         // ---- Überlagerungen: Info, Zoom-Knöpfe, Quellenangabe

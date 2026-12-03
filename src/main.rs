@@ -76,6 +76,20 @@ enum Cmd {
         #[arg(short, long, default_value_t = 100)]
         limit: usize,
     },
+    /// Suchtreffer in einen Ordner kopieren, z. B.: phototool copy "#natur" --to E:\Auswahl
+    Copy {
+        /// Suchanfrage (Syntax wie in der Oberfläche)
+        query: String,
+        /// Zielordner
+        #[arg(short, long)]
+        to: PathBuf,
+        /// Dateien verschieben statt kopieren
+        #[arg(long = "move")]
+        move_files: bool,
+        /// Unterordner pro Jahr anlegen
+        #[arg(long)]
+        by_year: bool,
+    },
     /// Kategorie oder Tag als Ordnerstruktur exportieren: <ZIEL>/<Name>/<Jahr>/
     Export {
         /// Name der Kategorie
@@ -205,6 +219,44 @@ fn run() -> Result<()> {
                 },
                 fmt_count(ids.len() as u64)
             );
+            Ok(())
+        }
+        Cmd::Copy {
+            query,
+            to,
+            move_files,
+            by_year,
+        } => {
+            let mut db = Db::open(&lib.db_path())?;
+            let ids = db.query_ids(&Filter {
+                query,
+                ..Default::default()
+            })?;
+            if ids.is_empty() {
+                bail!("Keine Fotos gefunden");
+            }
+            let mode = if move_files {
+                ExportMode::Move
+            } else {
+                ExportMode::Copy
+            };
+            let s = export(
+                &mut db,
+                ExportSource::Photos(ids),
+                &to,
+                mode,
+                by_year,
+                &ExportProgress::default(),
+            )?;
+            println!(
+                "{} übertragen, {} übersprungen, {} Fehler",
+                fmt_count(s.transferred),
+                fmt_count(s.skipped),
+                s.errors.len()
+            );
+            for e in s.errors.iter().take(20) {
+                eprintln!("  {e}");
+            }
             Ok(())
         }
         Cmd::Search { query, limit } => {

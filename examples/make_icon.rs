@@ -113,15 +113,15 @@ fn shade(p: V) -> [f32; 4] {
     let mut px = [0.0f32; 4];
 
     // ---- Hintergrund: abgerundetes Quadrat mit Verlauf
-    let bg = sd_round_box(p - V(0.5, 0.5), V(0.46, 0.46), 0.2);
+    let bg = sd_round_box(p - V(0.5, 0.5), V(0.46, 0.46), 0.09);
     let t = (p.0 * 0.55 + p.1 * 0.45 - 0.05) / 0.9;
-    let mut c = mix(hex(0x7B61FF), hex(0x1FC3EA), t);
+    let mut c = mix(hex(0x232428), hex(0x111113), t);
     c = mix(c, [1.0; 3], 0.10 * (1.0 - p.1).powi(3)); // Lichtkante oben
     over(&mut px, c, cov(bg));
     let inside = cov(bg);
 
     // ---- Hinteres Foto (gedreht, halbtransparent)
-    let back = sd_round_box(p.local(V(0.50, 0.44), 11.0), V(0.255, 0.20), 0.04);
+    let back = sd_round_box(p.local(V(0.50, 0.44), 11.0), V(0.255, 0.20), 0.012);
     over(&mut px, [0.0; 3], 0.18 * soft(back - 0.0, 0.05) * inside);
     over(&mut px, [1.0; 3], 0.42 * cov(back) * inside);
 
@@ -129,39 +129,39 @@ fn shade(p: V) -> [f32; 4] {
     let fc = V(0.45, 0.47);
     let fr = -7.0;
     let lp = p.local(fc, fr);
-    let front = sd_round_box(lp, V(0.275, 0.215), 0.045);
+    let front = sd_round_box(lp, V(0.275, 0.215), 0.012);
     over(
         &mut px,
         [0.05, 0.02, 0.2],
         0.30 * soft(
-            sd_round_box(lp - V(0.0, 0.02), V(0.275, 0.215), 0.045),
+            sd_round_box(lp - V(0.0, 0.02), V(0.275, 0.215), 0.012),
             0.06,
         ) * inside,
     );
     over(&mut px, [1.0; 3], cov(front));
 
     // Bildfläche im Foto
-    let inner = sd_round_box(lp, V(0.235, 0.175), 0.025);
+    let inner = sd_round_box(lp, V(0.235, 0.175), 0.006);
     let inner_cov = cov(inner);
-    let sky = mix(hex(0xE4E9FF), hex(0xF6F1FF), (lp.1 + 0.175) / 0.35);
+    let sky = mix(hex(0xE9E9E4), hex(0xF7F7F3), (lp.1 + 0.175) / 0.35);
     over(&mut px, sky, inner_cov);
     // Sonne
     over(
         &mut px,
-        hex(0xFFB547),
+        hex(0xFFE400),
         cov(sd_circle(lp - V(0.11, -0.085), 0.045)) * inner_cov,
     );
     // Berge
     let m1 = sd_polygon(lp, &[V(-0.26, 0.19), V(-0.07, -0.06), V(0.12, 0.19)]);
     over(
         &mut px,
-        mix(hex(0x6A55F0), hex(0x4B3CC9), (lp.1 + 0.06) / 0.25),
+        mix(hex(0x2A2B30), hex(0x141416), (lp.1 + 0.06) / 0.25),
         cov(m1) * inner_cov,
     );
     let m2 = sd_polygon(lp, &[V(-0.02, 0.19), V(0.12, 0.0), V(0.27, 0.19)]);
     over(
         &mut px,
-        mix(hex(0x2FB8EE), hex(0x1C8FD0), (lp.1) / 0.19),
+        mix(hex(0x7A7B80), hex(0x55565B), (lp.1) / 0.19),
         cov(m2) * inner_cov,
     );
 
@@ -183,7 +183,7 @@ fn shade(p: V) -> [f32; 4] {
     );
     over(&mut px, [1.0; 3], cov(tag - 0.022)); // weißer Rand
     let hole = sd_circle(tp - V(0.075, 0.0), 0.022);
-    let tag_col = mix(hex(0xFFC046), hex(0xFF6B4A), (tp.0 + 0.12) / 0.26);
+    let tag_col = mix(hex(0xFFEA00), hex(0xFFD000), (tp.0 + 0.12) / 0.26);
     over(&mut px, tag_col, cov(tag) * (1.0 - cov(hole)));
     // Loch: Rand weiß, Innenfläche zeigt die weiße Umrandung
     over(&mut px, [1.0; 3], cov(hole));

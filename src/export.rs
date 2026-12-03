@@ -59,11 +59,22 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Was exportiert wird: eine Kategorie oder ein Tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Was exportiert wird: eine Kategorie, ein Tag oder frei ausgewählte Fotos.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportSource {
+    /// Ziel: <Ziel>/<Kategorie>/[Jahr/]
     Category(i64),
+    /// Ziel: <Ziel>/<Tag>/[Jahr/]
     Tag(i64),
+    /// Ausgewählte Fotos – direkt in <Ziel>/[Jahr/]
+    Photos(Vec<i64>),
+}
+
+impl ExportSource {
+    /// Legt der Export einen Unterordner mit dem Namen der Kategorie/des Tags an?
+    pub fn uses_subfolder(&self) -> bool {
+        !matches!(self, ExportSource::Photos(_))
+    }
 }
 
 pub fn export_category(
@@ -92,6 +103,7 @@ pub fn export(
     by_year: bool,
     progress: &ExportProgress,
 ) -> Result<ExportStats> {
+    let subfolder = source.uses_subfolder();
     let (name, photos) = match source {
         ExportSource::Category(id) => (
             db.category(id)?.context("Kategorie existiert nicht")?.name,
@@ -101,11 +113,23 @@ pub fn export(
             db.tag(id)?.context("Tag existiert nicht")?.name,
             db.photos_with_tag(id)?,
         ),
+        ExportSource::Photos(ids) => {
+            let mut photos = db.get_photos(&ids)?;
+            // Reihenfolge der Auswahl beibehalten
+            let order: std::collections::HashMap<i64, usize> =
+                ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+            photos.sort_by_key(|p| order.get(&p.id).copied().unwrap_or(usize::MAX));
+            (String::new(), photos)
+        }
     };
     progress.total.store(photos.len() as u64, Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
 
-    let base = dest.join(sanitize_filename(&name));
+    let base = if subfolder {
+        dest.join(sanitize_filename(&name))
+    } else {
+        dest.to_path_buf()
+    };
     std::fs::create_dir_all(&base)
         .with_context(|| format!("Kann {} nicht anlegen", base.display()))?;
 
@@ -222,5 +246,44 @@ mod tests {
         assert_eq!(photos.len(), 2);
         assert!(photos.iter().all(|p| Path::new(&p.path).exists()));
         assert_eq!(db.roots().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn copy_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("quelle");
+        std::fs::create_dir_all(src.join("a")).unwrap();
+        let img = image::RgbImage::new(8, 8);
+        for n in ["a/1.jpg", "2.jpg", "3.jpg"] {
+            img.save(src.join(n)).unwrap();
+        }
+        let mut db = Db::open_in_memory().unwrap();
+        let rid = db.add_root(&src).unwrap();
+        let root = db
+            .roots()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == rid)
+            .unwrap();
+        scan_root(&mut db, &root, 2, &ScanProgress::default()).unwrap();
+        let ids = db.query_ids(&Filter::default()).unwrap();
+        let out = dir.path().join("ziel");
+        // Ziel existiert bereits mit gleichnamiger Datei -> Suffix
+        std::fs::create_dir_all(&out).unwrap();
+        img.save(out.join("2.jpg")).unwrap();
+        let s = export(
+            &mut db,
+            ExportSource::Photos(ids[..2].to_vec()),
+            &out,
+            ExportMode::Copy,
+            false,
+            &ExportProgress::default(),
+        )
+        .unwrap();
+        assert_eq!(s.transferred, 2, "{:?}", s.errors);
+        let files = std::fs::read_dir(&out).unwrap().count();
+        assert_eq!(files, 3);
+        // Originale unverändert
+        assert!(src.join("2.jpg").exists());
     }
 }

@@ -1,29 +1,39 @@
-//! Modernes Erscheinungsbild (dunkles und helles Theme) und kleine Widgets.
+//! Erscheinungsbild im Industrie-/Tech-Stil: Papiergrau, Tintenschwarz und
+//! Signalgelb, kantige Flächen, Haarlinien, Eckmarkierungen und Mono-Beschriftungen.
+//! Dazu die kleinen eigenen Widgets (Navigationszeilen, Label-Chips, Toasts …).
 
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Margin, Rect, Response, RichText,
-    Sense, Shadow, Stroke, Style, TextStyle, Theme, Ui, Visuals,
+    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Margin, Painter, Rect, Response,
+    RichText, Sense, Shadow, Stroke, Style, TextStyle, Theme, Ui, Visuals,
 };
 use phototool::util::fmt_count;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const ACCENT_DARK: Color32 = Color32::from_rgb(136, 118, 255);
-pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(98, 76, 245);
+/// Signalgelb – die Akzentfarbe für Auswahl, Markierungen und Hauptaktionen.
+pub const YELLOW: Color32 = Color32::from_rgb(255, 228, 0);
+/// Tintenschwarz.
+pub const INK: Color32 = Color32::from_rgb(20, 20, 22);
+/// Schwarz auf Gelb.
+pub const ON_ACCENT: Color32 = INK;
+/// Zusatzfarben der Signallinie.
+pub const CYAN: Color32 = Color32::from_rgb(0, 176, 230);
+pub const MAGENTA: Color32 = Color32::from_rgb(232, 0, 122);
 
 const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
+/// Kategorie-Farben: kräftige Signalfarben (Gelb ist der Auswahl vorbehalten).
 pub const PALETTE: [Color32; 10] = [
-    Color32::from_rgb(239, 83, 80),
-    Color32::from_rgb(66, 165, 245),
-    Color32::from_rgb(102, 187, 106),
-    Color32::from_rgb(255, 202, 40),
-    Color32::from_rgb(171, 71, 188),
-    Color32::from_rgb(255, 138, 61),
-    Color32::from_rgb(38, 198, 218),
-    Color32::from_rgb(236, 64, 122),
+    Color32::from_rgb(232, 0, 122),
+    Color32::from_rgb(0, 160, 233),
+    Color32::from_rgb(45, 184, 77),
+    Color32::from_rgb(255, 106, 19),
+    Color32::from_rgb(123, 92, 255),
+    Color32::from_rgb(229, 57, 53),
+    Color32::from_rgb(0, 137, 123),
     Color32::from_rgb(141, 110, 99),
-    Color32::from_rgb(120, 144, 156),
+    Color32::from_rgb(84, 110, 122),
+    Color32::from_rgb(170, 190, 30),
 ];
 
 pub fn cat_color(id: i64) -> Color32 {
@@ -33,10 +43,24 @@ pub fn cat_color(id: i64) -> Color32 {
 /// Gut lesbare Textfarbe auf einer farbigen Fläche.
 pub fn on_color(c: Color32) -> Color32 {
     let l = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
-    if l > 165.0 {
-        Color32::from_rgb(25, 25, 30)
+    if l > 150.0 {
+        INK
     } else {
         Color32::WHITE
+    }
+}
+
+/// Haarlinien-Farbe.
+pub fn line(v: &Visuals) -> Color32 {
+    v.widgets.noninteractive.bg_stroke.color
+}
+
+/// Hintergrund eines ausgewählten Listeneintrags (+ Vordergrund).
+pub fn selected_colors(v: &Visuals) -> (Color32, Color32) {
+    if v.dark_mode {
+        (Color32::from_rgb(38, 40, 45), Color32::WHITE)
+    } else {
+        (INK, Color32::WHITE)
     }
 }
 
@@ -76,18 +100,19 @@ fn common(s: &mut Style) {
         (Body, FontId::proportional(14.0)),
         (Button, FontId::proportional(14.0)),
         (Small, FontId::proportional(11.5)),
-        (Monospace, FontId::monospace(12.5)),
+        (Monospace, FontId::monospace(12.0)),
     ]
     .into();
     s.spacing.item_spacing = vec2(8.0, 6.0);
     s.spacing.button_padding = vec2(10.0, 5.0);
     s.spacing.interact_size.y = 26.0;
     s.spacing.window_margin = Margin::same(14);
-    s.spacing.menu_margin = Margin::same(8);
-    s.spacing.scroll = egui::style::ScrollStyle::floating();
+    s.spacing.menu_margin = Margin::same(6);
+    s.spacing.scroll = egui::style::ScrollStyle::thin();
     let v = &mut s.visuals;
-    v.window_corner_radius = CornerRadius::same(12);
-    v.menu_corner_radius = CornerRadius::same(10);
+    // Kantig: keine Rundungen
+    v.window_corner_radius = CornerRadius::ZERO;
+    v.menu_corner_radius = CornerRadius::ZERO;
     for w in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -95,101 +120,135 @@ fn common(s: &mut Style) {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.corner_radius = CornerRadius::same(8);
+        w.corner_radius = CornerRadius::ZERO;
         w.expansion = 0.0;
     }
+    // Harte, versetzte Schatten statt weicher Unschärfe
     v.window_shadow = Shadow {
-        offset: [0, 10],
-        blur: 30,
+        offset: [6, 6],
+        blur: 0,
         spread: 0,
-        color: Color32::from_black_alpha(90),
+        color: Color32::from_black_alpha(60),
     };
     v.popup_shadow = Shadow {
-        offset: [0, 6],
-        blur: 18,
+        offset: [4, 4],
+        blur: 0,
         spread: 0,
-        color: Color32::from_black_alpha(70),
+        color: Color32::from_black_alpha(50),
     };
-    v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    v.hyperlink_color = v.selection.bg_fill;
+    v.selection.bg_fill = YELLOW;
+    v.selection.stroke = Stroke::new(1.0_f32, ON_ACCENT);
     v.slider_trailing_fill = true;
+    v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
+}
+
+fn widgets(
+    v: &mut Visuals,
+    fills: [Color32; 4],
+    fgs: [Color32; 4],
+    line: Color32,
+    hover_line: Color32,
+) {
+    for (i, w) in [
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.bg_fill = fills[i];
+        w.weak_bg_fill = fills[i];
+        w.bg_stroke = Stroke::new(1.0_f32, if i == 0 || i == 3 { line } else { hover_line });
+        w.fg_stroke = Stroke::new(1.5_f32, fgs[i]);
+    }
 }
 
 fn dark() -> Visuals {
     let mut v = Visuals::dark();
     let rgb = Color32::from_rgb;
-    v.panel_fill = rgb(23, 25, 31);
-    v.window_fill = rgb(30, 33, 41);
-    v.extreme_bg_color = rgb(17, 19, 24);
-    v.faint_bg_color = rgb(30, 33, 41);
-    v.code_bg_color = rgb(36, 40, 50);
-    v.window_stroke = Stroke::new(1.0_f32, rgb(46, 50, 62));
+    v.panel_fill = rgb(20, 21, 24);
+    v.window_fill = rgb(27, 28, 32);
+    v.extreme_bg_color = rgb(13, 14, 16);
+    v.faint_bg_color = rgb(27, 28, 32);
+    v.code_bg_color = rgb(34, 36, 40);
+    let line = rgb(48, 50, 56);
+    v.window_stroke = Stroke::new(1.0_f32, rgb(70, 72, 78));
     v.widgets.noninteractive.bg_fill = v.panel_fill;
     v.widgets.noninteractive.weak_bg_fill = v.panel_fill;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, rgb(40, 44, 54));
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, rgb(176, 182, 196));
-    for (w, fill, fg) in [
-        (&mut v.widgets.inactive, rgb(37, 41, 52), rgb(214, 218, 228)),
-        (&mut v.widgets.hovered, rgb(47, 52, 66), rgb(245, 246, 250)),
-        (&mut v.widgets.active, rgb(58, 64, 80), Color32::WHITE),
-        (&mut v.widgets.open, rgb(42, 46, 58), rgb(240, 242, 248)),
-    ] {
-        w.bg_fill = fill;
-        w.weak_bg_fill = fill;
-        w.bg_stroke = Stroke::NONE;
-        w.fg_stroke = Stroke::new(1.5_f32, fg);
-    }
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, rgb(72, 78, 98));
-    v.selection.bg_fill = ACCENT_DARK;
-    v.warn_fg_color = rgb(255, 176, 70);
-    v.error_fg_color = rgb(255, 99, 99);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, rgb(170, 170, 164));
+    widgets(
+        &mut v,
+        [
+            rgb(30, 31, 35),
+            rgb(40, 42, 47),
+            rgb(52, 54, 60),
+            rgb(36, 38, 42),
+        ],
+        [
+            rgb(214, 214, 208),
+            rgb(250, 250, 246),
+            Color32::WHITE,
+            rgb(240, 240, 236),
+        ],
+        line,
+        rgb(120, 120, 114),
+    );
+    v.hyperlink_color = YELLOW;
+    v.warn_fg_color = rgb(255, 170, 40);
+    v.error_fg_color = rgb(255, 86, 86);
     v
 }
 
 fn light() -> Visuals {
     let mut v = Visuals::light();
     let rgb = Color32::from_rgb;
-    v.panel_fill = rgb(246, 247, 251);
+    v.panel_fill = rgb(244, 244, 241);
     v.window_fill = Color32::WHITE;
     v.extreme_bg_color = Color32::WHITE;
-    v.faint_bg_color = rgb(240, 241, 246);
-    v.code_bg_color = rgb(232, 234, 241);
-    v.window_stroke = Stroke::new(1.0_f32, rgb(222, 225, 233));
+    v.faint_bg_color = rgb(236, 236, 232);
+    v.code_bg_color = rgb(230, 230, 226);
+    let line = rgb(208, 208, 202);
+    v.window_stroke = Stroke::new(1.0_f32, INK);
     v.widgets.noninteractive.bg_fill = v.panel_fill;
     v.widgets.noninteractive.weak_bg_fill = v.panel_fill;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, rgb(226, 229, 237));
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, rgb(70, 76, 90));
-    for (w, fill, fg) in [
-        (&mut v.widgets.inactive, rgb(233, 235, 242), rgb(40, 44, 56)),
-        (&mut v.widgets.hovered, rgb(221, 224, 234), rgb(20, 22, 30)),
-        (&mut v.widgets.active, rgb(208, 212, 226), rgb(10, 12, 20)),
-        (&mut v.widgets.open, rgb(226, 229, 238), rgb(20, 22, 30)),
-    ] {
-        w.bg_fill = fill;
-        w.weak_bg_fill = fill;
-        w.bg_stroke = Stroke::NONE;
-        w.fg_stroke = Stroke::new(1.5_f32, fg);
-    }
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, rgb(196, 200, 214));
-    v.selection.bg_fill = ACCENT_LIGHT;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, line);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, rgb(60, 60, 58));
+    widgets(
+        &mut v,
+        [
+            rgb(234, 234, 230),
+            rgb(222, 222, 217),
+            rgb(205, 205, 199),
+            rgb(228, 228, 223),
+        ],
+        [rgb(36, 36, 38), INK, INK, INK],
+        line,
+        INK,
+    );
+    v.hyperlink_color = INK;
+    v.warn_fg_color = rgb(196, 98, 0);
+    v.error_fg_color = rgb(200, 30, 30);
     v
 }
 
 /// Hintergrund der Foto-Fläche.
 pub fn canvas(v: &Visuals) -> Color32 {
     if v.dark_mode {
-        Color32::from_rgb(15, 17, 21)
+        Color32::from_rgb(10, 11, 12)
     } else {
-        Color32::from_rgb(234, 236, 242)
+        Color32::from_rgb(226, 226, 221)
     }
 }
 
 /// Hintergrund einer Foto-Kachel.
 pub fn tile(v: &Visuals) -> Color32 {
     if v.dark_mode {
-        Color32::from_rgb(27, 30, 37)
+        Color32::from_rgb(26, 27, 30)
     } else {
-        Color32::from_rgb(222, 225, 233)
+        Color32::from_rgb(214, 214, 208)
     }
 }
 
@@ -205,40 +264,110 @@ pub fn elide(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> A
     ui.fonts(|f| f.layout_job(job))
 }
 
+// ------------------------------------------------------------------ Ornamente
+
+/// L-förmige Eckmarkierungen an allen vier Ecken.
+pub fn corner_brackets(p: &Painter, r: Rect, len: f32, stroke: Stroke) {
+    let (l, t, rr, b) = (r.left(), r.top(), r.right(), r.bottom());
+    for (c, dx, dy) in [
+        (pos2(l, t), 1.0, 1.0),
+        (pos2(rr, t), -1.0, 1.0),
+        (pos2(l, b), 1.0, -1.0),
+        (pos2(rr, b), -1.0, -1.0),
+    ] {
+        p.line_segment([c, c + vec2(len * dx, 0.0)], stroke);
+        p.line_segment([c, c + vec2(0.0, len * dy)], stroke);
+    }
+}
+
+/// Diagonale Schraffur innerhalb eines Rechtecks.
+pub fn hatch(p: &Painter, r: Rect, color: Color32, gap: f32) {
+    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let h = r.height();
+    let mut x = r.left() - h;
+    while x < r.right() {
+        p.line_segment(
+            [pos2(x, r.bottom()), pos2(x + h, r.top())],
+            Stroke::new(1.0_f32, color),
+        );
+        x += gap;
+    }
+}
+
+/// Dünne Signallinie (Haarlinie mit Gelb/Cyan/Magenta-Segmenten am rechten Ende).
+pub fn signal_line(p: &Painter, left: f32, right: f32, y: f32, base: Color32) {
+    p.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.0_f32, base));
+    let mut x = right;
+    for (w, c) in [(28.0, MAGENTA), (56.0, CYAN), (150.0, YELLOW)] {
+        p.line_segment([pos2(x - w, y), pos2(x, y)], Stroke::new(3.0_f32, c));
+        x -= w + 4.0;
+    }
+}
+
+// ------------------------------------------------------------------ Widgets
+
 /// Menü-Knopf mit drei waagerechten Strichen (☰).
 pub fn hamburger(ui: &mut Ui) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 30.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let v = ui.visuals();
-        if resp.hovered() {
-            ui.painter()
-                .rect_filled(rect, 7.0, v.widgets.hovered.weak_bg_fill);
-        }
-        let col = if resp.hovered() {
-            v.strong_text_color()
+        let (bg, fg) = if resp.hovered() {
+            selected_colors(v)
         } else {
-            v.text_color()
+            (Color32::TRANSPARENT, v.strong_text_color())
         };
+        ui.painter().rect_filled(rect, 0.0, bg);
         let c = rect.center();
         for dy in [-5.5_f32, 0.0, 5.5] {
             ui.painter().line_segment(
                 [pos2(c.x - 8.0, c.y + dy), pos2(c.x + 8.0, c.y + dy)],
-                Stroke::new(2.0_f32, col),
+                Stroke::new(2.0_f32, fg),
             );
         }
     }
     resp
 }
 
-/// Abschnittsüberschrift der Seitenleiste.
+/// Abschnittsüberschrift: gelber Balken, Mono-Titel, Haarlinie bis zum Rand.
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(12.0);
-    ui.label(
-        RichText::new(title.to_uppercase())
-            .size(11.0)
-            .strong()
-            .color(ui.visuals().weak_text_color()),
+    ui.add_space(14.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+    let v = ui.visuals();
+    let p = ui.painter();
+    p.rect_filled(
+        Rect::from_min_size(rect.left_top() + vec2(0.0, 3.0), vec2(4.0, 10.0)),
+        0.0,
+        YELLOW,
     );
+    let g = p.layout_no_wrap(
+        title.to_uppercase(),
+        FontId::monospace(11.0),
+        v.strong_text_color(),
+    );
+    let gx = rect.left() + 10.0;
+    let gw = g.size().x;
+    p.galley(
+        pos2(gx, rect.center().y - g.size().y / 2.0),
+        g,
+        v.strong_text_color(),
+    );
+    let lx = gx + gw + 8.0;
+    if lx < rect.right() - 6.0 {
+        p.line_segment(
+            [
+                pos2(lx, rect.center().y),
+                pos2(rect.right(), rect.center().y),
+            ],
+            Stroke::new(1.0_f32, line(v)),
+        );
+        p.line_segment(
+            [
+                pos2(rect.right(), rect.center().y - 3.0),
+                pos2(rect.right(), rect.center().y + 3.0),
+            ],
+            Stroke::new(1.0_f32, v.weak_text_color()),
+        );
+    }
     ui.add_space(2.0);
 }
 
@@ -253,22 +382,38 @@ pub struct NavItem<'a> {
     pub warn: bool,
 }
 
-/// Zeile der Seitenleiste (ganze Breite, Icon/Farbpunkt, Name, Anzahl).
+/// Zeile der Seitenleiste: ausgewählt = Tintenblock mit gelber Kante.
 pub fn nav_item(ui: &mut Ui, item: NavItem) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let v = ui.visuals();
-        let accent = v.selection.bg_fill;
         let p = ui.painter();
+        let (sel_bg, sel_fg) = selected_colors(v);
         if item.selected {
-            p.rect_filled(rect, 7.0, accent.gamma_multiply(0.22));
+            p.rect_filled(rect, 0.0, sel_bg);
+            p.rect_filled(
+                Rect::from_min_size(rect.min, vec2(4.0, rect.height())),
+                0.0,
+                YELLOW,
+            );
         } else if resp.hovered() {
-            p.rect_filled(rect, 7.0, v.widgets.hovered.weak_bg_fill);
+            p.rect_filled(rect, 0.0, v.widgets.hovered.weak_bg_fill);
+            p.rect_filled(
+                Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
+                0.0,
+                v.strong_text_color(),
+            );
         }
         let cy = rect.center().y;
-        let mut x = rect.left() + 9.0;
+        let mut x = rect.left() + 12.0;
+        let fg = if item.selected {
+            sel_fg
+        } else {
+            v.text_color()
+        };
         if let Some(c) = item.dot {
-            p.circle_filled(pos2(x + 5.0, cy), 5.0, c);
+            let r = Rect::from_center_size(pos2(x + 4.0, cy), vec2(8.0, 8.0));
+            p.rect_filled(r, 0.0, c);
             x += 18.0;
         }
         if let Some(i) = item.icon {
@@ -277,47 +422,39 @@ pub fn nav_item(ui: &mut Ui, item: NavItem) -> Response {
                 Align2::LEFT_CENTER,
                 i,
                 FontId::proportional(14.0),
-                if item.selected {
-                    accent
-                } else {
-                    v.text_color()
-                },
+                if item.selected { YELLOW } else { fg },
             );
             x += 22.0;
         }
-        let text_color = if item.warn {
-            v.warn_fg_color
-        } else if item.selected {
-            v.strong_text_color()
-        } else {
-            v.text_color()
-        };
-        let mut right = rect.right() - 6.0;
+        let text_color = if item.warn { v.warn_fg_color } else { fg };
+        let mut right = rect.right() - 8.0;
         if let Some(n) = item.count {
-            let g = p.layout_no_wrap(
-                fmt_count(n),
-                FontId::proportional(11.5),
-                v.weak_text_color(),
-            );
-            let pill = Rect::from_min_size(
-                pos2(right - g.size().x - 12.0, cy - 9.0),
-                vec2(g.size().x + 12.0, 18.0),
-            );
-            p.rect_filled(pill, 9.0, v.widgets.inactive.weak_bg_fill);
-            p.galley(pill.center() - g.size() / 2.0, g, v.weak_text_color());
-            right = pill.left() - 5.0;
+            let col = if item.selected {
+                YELLOW
+            } else {
+                v.weak_text_color()
+            };
+            let g = p.layout_no_wrap(fmt_count(n), FontId::monospace(11.0), col);
+            let gx = right - g.size().x;
+            p.galley(pos2(gx, cy - g.size().y / 2.0), g, col);
+            right = gx - 8.0;
         }
         if let Some(k) = item.kbd {
-            let g = p.layout_no_wrap(k.to_string(), FontId::monospace(11.0), v.text_color());
-            let r = Rect::from_center_size(pos2(right - 9.0, cy), vec2(18.0, 18.0));
+            let col = if item.selected {
+                sel_fg
+            } else {
+                v.text_color()
+            };
+            let g = p.layout_no_wrap(k.to_string(), FontId::monospace(10.5), col);
+            let r = Rect::from_center_size(pos2(right - 8.0, cy), vec2(16.0, 16.0));
             p.rect_stroke(
                 r,
-                4.0,
-                Stroke::new(1.0_f32, v.weak_text_color()),
+                0.0,
+                Stroke::new(1.0_f32, col.gamma_multiply(0.6)),
                 egui::StrokeKind::Inside,
             );
-            p.galley(r.center() - g.size() / 2.0, g, v.text_color());
-            right = r.left() - 5.0;
+            p.galley(r.center() - g.size() / 2.0, g, col);
+            right = r.left() - 6.0;
         }
         let g = elide(
             ui,
@@ -332,7 +469,7 @@ pub fn nav_item(ui: &mut Ui, item: NavItem) -> Response {
     resp
 }
 
-/// Abgerundeter „Chip“ (Tag, Kategorie, aktiver Filter).
+/// Kantiger „Chip“ (Kategorie, aktiver Filter, Vorschlag).
 pub fn chip(
     ui: &mut Ui,
     text: impl Into<String>,
@@ -344,9 +481,95 @@ pub fn chip(
         egui::Button::new(RichText::new(text.into()).color(fg).size(13.0))
             .fill(fill)
             .stroke(stroke)
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(CornerRadius::ZERO)
             .min_size(vec2(0.0, 24.0)),
     )
+}
+
+/// Label-Paar im Stil „[■ # | Natur 12]“: dunkles Kennfeld + helles Wertfeld.
+/// `selected` färbt das Wertfeld gelb.
+pub fn tag_chip(ui: &mut Ui, name: &str, suffix: Option<&str>, selected: bool) -> Response {
+    let v = ui.visuals().clone();
+    let font = FontId::proportional(13.0);
+    let mono = FontId::monospace(11.0);
+    let value_fg = if selected { ON_ACCENT } else { v.text_color() };
+    let g_name = ui
+        .painter()
+        .layout_no_wrap(name.to_string(), font, value_fg);
+    let g_suf = suffix.map(|s| {
+        ui.painter().layout_no_wrap(
+            s.to_string(),
+            mono.clone(),
+            if selected {
+                ON_ACCENT
+            } else {
+                v.weak_text_color()
+            },
+        )
+    });
+    let g_hash = ui.painter().layout_no_wrap("#".into(), mono, YELLOW);
+    let key_w = 18.0;
+    let val_w = g_name.size().x + g_suf.as_ref().map_or(0.0, |g| g.size().x + 6.0) + 14.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(key_w + val_w, 22.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let key = Rect::from_min_size(rect.min, vec2(key_w, rect.height()));
+        let val = Rect::from_min_max(pos2(key.right(), rect.top()), rect.max);
+        p.rect_filled(
+            key,
+            0.0,
+            if v.dark_mode {
+                Color32::from_rgb(8, 8, 9)
+            } else {
+                INK
+            },
+        );
+        p.galley(key.center() - g_hash.size() / 2.0, g_hash, YELLOW);
+        let fill = if selected {
+            YELLOW
+        } else if resp.hovered() {
+            v.widgets.hovered.weak_bg_fill
+        } else {
+            v.widgets.inactive.weak_bg_fill
+        };
+        p.rect_filled(val, 0.0, fill);
+        p.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(
+                1.0_f32,
+                if resp.hovered() {
+                    v.strong_text_color()
+                } else {
+                    line(&v)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let nx = val.left() + 7.0;
+        let nw = g_name.size().x;
+        p.galley(
+            pos2(nx, val.center().y - g_name.size().y / 2.0),
+            g_name,
+            value_fg,
+        );
+        if let Some(g) = g_suf {
+            p.galley(
+                pos2(nx + nw + 6.0, val.center().y - g.size().y / 2.0),
+                g,
+                value_fg,
+            );
+        }
+    }
+    resp
+}
+
+/// Hauptaktion: gelber Knopf mit schwarzer Schrift.
+pub fn primary_button(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.into()).color(ON_ACCENT).strong())
+        .fill(YELLOW)
+        .stroke(Stroke::new(1.0_f32, INK))
+        .corner_radius(CornerRadius::ZERO)
 }
 
 pub struct Toast {
@@ -357,6 +580,7 @@ pub struct Toast {
 
 const TOAST_TIME: f32 = 4.0;
 
+/// Meldungen unten rechts: Tintenblock mit gelber (bzw. roter) Kante.
 pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>) {
     toasts.retain(|t| t.at.elapsed().as_secs_f32() < TOAST_TIME);
     if toasts.is_empty() {
@@ -368,37 +592,52 @@ pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>) {
         .order(egui::Order::Foreground)
         .interactable(false)
         .show(ctx, |ui| {
-            ui.set_max_width(420.0);
+            ui.set_max_width(440.0);
             let n = toasts.len();
             for t in toasts.iter().skip(n.saturating_sub(4)) {
                 let age = t.at.elapsed().as_secs_f32();
                 let alpha =
                     ((TOAST_TIME - age) / 0.4).clamp(0.0, 1.0) * (age / 0.15).clamp(0.0, 1.0);
-                let v = ui.visuals().clone();
-                egui::Frame::default()
-                    .fill(v.window_fill)
-                    .stroke(v.window_stroke)
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(14, 10))
-                    .shadow(v.popup_shadow)
+                let edge = if t.error {
+                    Color32::from_rgb(255, 70, 70)
+                } else {
+                    YELLOW
+                };
+                let resp = egui::Frame::default()
+                    .fill(INK)
+                    .inner_margin(Margin {
+                        left: 16,
+                        right: 14,
+                        top: 9,
+                        bottom: 9,
+                    })
+                    .shadow(Shadow {
+                        offset: [4, 4],
+                        blur: 0,
+                        spread: 0,
+                        color: Color32::from_black_alpha(60),
+                    })
                     .multiply_with_opacity(alpha)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let (icon, col) = if t.error {
-                                ("⚠", v.error_fg_color)
-                            } else {
-                                ("✔", v.selection.bg_fill)
-                            };
                             ui.label(
-                                RichText::new(icon)
-                                    .color(col.gamma_multiply(alpha))
-                                    .size(15.0),
+                                RichText::new(if t.error { "FEHLER" } else { "OK" })
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(edge.gamma_multiply(alpha)),
                             );
                             ui.label(
-                                RichText::new(&t.text).color(v.text_color().gamma_multiply(alpha)),
+                                RichText::new(&t.text)
+                                    .color(Color32::from_gray(235).gamma_multiply(alpha)),
                             );
                         });
-                    });
+                    })
+                    .response;
+                ui.painter().rect_filled(
+                    Rect::from_min_size(resp.rect.min, vec2(4.0, resp.rect.height())),
+                    0.0,
+                    edge.gamma_multiply(alpha),
+                );
                 ui.add_space(6.0);
             }
         });

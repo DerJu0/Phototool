@@ -150,6 +150,8 @@ enum Action {
     CreateCategory,
     SetHotkey(i64, Option<u8>),
     AskExport(ExportSource, ExportMode),
+    /// Ausgewählte Fotos in einen Ordner kopieren/verschieben
+    AskCopySelection(ExportMode),
     AskDeleteCategory(i64),
     AskDeleteTag(i64),
     StartRename(Rename),
@@ -267,8 +269,9 @@ impl App {
         let setting = |k: &str| db.setting(k);
         let theme = match setting("theme").as_deref() {
             Some("dark") => ThemeChoice::Dark,
-            Some("light") => ThemeChoice::Light,
-            _ => ThemeChoice::System,
+            Some("system") => ThemeChoice::System,
+            // Standard: helles Industrie-Design
+            _ => ThemeChoice::Light,
         };
         let thumb_px = setting("thumb_px")
             .and_then(|s| s.parse().ok())
@@ -979,9 +982,10 @@ impl App {
             self.notify_err("Es läuft bereits ein Export");
             return;
         }
-        let name = match source {
-            ExportSource::Category(id) => self.category_name(id),
-            ExportSource::Tag(id) => format!("#{}", self.tag_name(id)),
+        let name = match &source {
+            ExportSource::Category(id) => self.category_name(*id),
+            ExportSource::Tag(id) => format!("#{}", self.tag_name(*id)),
+            ExportSource::Photos(ids) => format!("{} Fotos", fmt_count(ids.len() as u64)),
         };
         let progress = Arc::new(ExportProgress::default());
         let p = progress.clone();
@@ -1222,6 +1226,9 @@ impl App {
                 self.sel_gen += 1;
             }
             Key::B if m.command => self.deferred.push(Action::ToggleSidebar),
+            Key::C if m.command && m.shift => self
+                .deferred
+                .push(Action::AskCopySelection(ExportMode::Copy)),
             Key::M if !pv => {
                 let v = if self.view == ViewMode::Map {
                     ViewMode::Grid
@@ -1328,20 +1335,22 @@ impl App {
                 self.refresh_categories();
             }
             Action::AskExport(source, mode) => {
-                let (name, count) = match source {
+                let (name, count) = match &source {
                     ExportSource::Category(id) => self
                         .categories
                         .iter()
-                        .find(|c| c.id == id)
+                        .find(|c| c.id == *id)
                         .map(|c| (c.name.clone(), c.count))
                         .unwrap_or_default(),
                     ExportSource::Tag(id) => self
                         .tags
                         .iter()
-                        .find(|t| t.id == id)
+                        .find(|t| t.id == *id)
                         .map(|t| (t.name.clone(), t.count))
                         .unwrap_or_default(),
+                    ExportSource::Photos(ids) => ("Auswahl".to_string(), ids.len() as u64),
                 };
+                let by_year = source.uses_subfolder();
                 if count == 0 {
                     self.notify_err(format!("„{name}“ enthält keine Fotos"));
                     return;
@@ -1356,8 +1365,19 @@ impl App {
                         count,
                         dest,
                         mode,
-                        by_year: true,
+                        by_year,
                     });
+                }
+            }
+            Action::AskCopySelection(mode) => {
+                let targets = self.targets();
+                if targets.is_empty() {
+                    self.notify_err("Kein Foto ausgewählt");
+                } else {
+                    self.run_action(Action::AskExport(
+                        ExportSource::Photos(targets.to_vec()),
+                        mode,
+                    ));
                 }
             }
             Action::AskDeleteCategory(id) => {

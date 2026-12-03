@@ -12,7 +12,8 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie, Tag, Dateiname und Pfad, kombinierbar und mit Ausschluss (`kamera:sony #natur -tag:privat`).
 * **Karte:** zeigt anhand der GPS-Daten, wo wie viele Fotos aufgenommen wurden; ein Klick auf einen Punkt zeigt genau diese Fotos.
 * **Wie im Explorer:** Mehrfachauswahl mit Umschalt/Strg, Rechtsklick-Menü mit Bild-Infos und ein Eigenschaften-Fenster mit allen EXIF-Details.
-* **Moderne Oberfläche:** dunkles und helles Design, einklappbare Seitenleiste (☰), Info-Bereich mit Bild, EXIF-Daten, Kategorien und Tags, Filter als entfernbare Chips.
+* **Auswahl kopieren:** beliebig viele markierte Fotos in einem Rutsch in einen anderen Ordner kopieren oder verschieben.
+* **Industrie-Design:** kantige Flächen in Papiergrau, Tintenschwarz und Signalgelb, Mono-Beschriftungen, Eckmarkierungen; helles und dunkles Design, einklappbare Seitenleiste (☰), Info-Bereich mit Bild, EXIF-Daten, Kategorien und Tags, Filter als entfernbare Chips.
 * **Ordnen statt nur markieren:** Kategorien und Tags lassen sich als Ordnerstruktur `Ziel/Name/Jahr/` exportieren, entweder als Kopie oder durch Verschieben.
 * **Sicher:** Originaldateien werden nur beim ausdrücklichen „Verschieben“-Export angefasst. Abgesteckte Laufwerke bleiben samt Kategorien im Index.
 
@@ -46,6 +47,10 @@ Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Aufl�
 Die Auswahl funktioniert wie im Windows-Explorer: **Klick** wählt ein Foto, **Strg + Klick** nimmt einzelne Fotos hinzu oder heraus, **Umschalt + Klick** wählt alles vom zuletzt angeklickten Foto bis zum angeklickten (z. B. 5. bis 10. Foto), **Strg + Umschalt + Klick** ergänzt einen weiteren Bereich, **Strg + A** wählt alles. Sobald mehrere Fotos ausgewählt sind, erscheint über dem Raster eine Leiste, mit der sich Kategorien und Tags für alle auf einmal setzen lassen. Tasten `1`–`9`, `0` und `T` wirken ebenfalls auf die gesamte Auswahl.
 
 Ein **Rechtsklick** auf ein Foto zeigt Dateityp, Größe, Auflösung, Aufnahmedatum, Kamera, Objektiv, Standort und Ordner und bietet: Einzelansicht, mit Standard-App öffnen, im Explorer zeigen, Pfad kopieren, auf Karte zeigen, Kategorien und Tags (☑ alle, ◩ einige, ☐ keine) sowie **Eigenschaften** (`Alt + Enter`). Das Eigenschaften-Fenster hat wie unter Windows die Registerkarten „Allgemein“ (Ort, Größe in Bytes, Erstellt/Geändert/Letzter Zugriff) und „Details“ (Blende, Belichtungszeit, ISO, Brennweite, Blitz, Weißabgleich, GPS u. v. m.).
+
+### Auswahl in einen Ordner kopieren
+
+Markierte Fotos lassen sich gemeinsam in einen beliebigen Ordner kopieren: in der gelben Auswahlleiste auf **📤 Kopieren …**, per Rechtsklick → **In Ordner kopieren …** oder mit `Strg + Umschalt + C`. Nach der Ordnerwahl zeigt ein Dialog Ziel und Anzahl; optional entstehen Unterordner pro Jahr. Die Originale bleiben unverändert, gleichnamige Dateien im Ziel werden nie überschrieben (stattdessen `name_1.jpg`). **📦 Verschieben …** verschiebt die Dateien stattdessen und nimmt den Zielordner in die Bibliothek auf, damit Kategorien und Tags erhalten bleiben.
 
 ### Karte
 
@@ -94,6 +99,7 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 | `M` | Zwischen Fotos und Karte wechseln |
 | `Strg + B` | Seitenleiste ein-/ausklappen |
 | `Alt + Enter` | Eigenschaften |
+| `Strg + Umschalt + C` | Auswahl in Ordner kopieren |
 | Rechtsklick | Infos und Aktionen zum Foto bzw. zur Auswahl |
 | F1 | Tastenkürzel und Such-Syntax |
 
@@ -117,6 +123,7 @@ phototool tag Natur "pfad:Stadt" --remove        # Tag wieder entfernen
 phototool export -c Urlaub -t E:\Sortiert          # Kategorie kopieren
 phototool export -c Urlaub -t E:\Sortiert --move   # Kategorie verschieben
 phototool export --tag Natur -t E:\Sortiert        # Tag exportieren
+phototool copy "#natur kamera:sony" --to E:\Auswahl   # Suchtreffer kopieren (--move, --by-year)
 ```
 
 Mit `--library <ORDNER>` oder der Umgebungsvariable `PHOTOTOOL_LIBRARY` liegen Datenbank und Cache an einem anderen Ort.

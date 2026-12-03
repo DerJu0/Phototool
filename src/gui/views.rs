@@ -44,9 +44,26 @@ impl App {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Image::new((self.logo.id(), vec2(28.0, 28.0))));
-                    ui.label(RichText::new("Phototool").size(18.0).strong());
-                    ui.add_space(18.0);
+                    ui.add(egui::Image::new((self.logo.id(), vec2(30.0, 30.0))));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(
+                            RichText::new("PHOTOTOOL")
+                                .size(16.0)
+                                .strong()
+                                .color(ui.visuals().strong_text_color()),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "// FOTO-ARCHIV  v{}",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .monospace()
+                            .size(9.5)
+                            .color(ui.visuals().weak_text_color()),
+                        );
+                    });
+                    ui.add_space(14.0);
                     // Breite der rechten Gruppe stammt aus dem letzten Frame → nichts überlappt
                     let search_w =
                         (ui.available_width() - self.toolbar_right_w - 24.0).clamp(160.0, 640.0);
@@ -162,6 +179,15 @@ impl App {
                     });
                 });
                 self.filter_chips(ui, actions);
+                let r = ui.max_rect();
+                let base = theme::line(ui.visuals());
+                theme::signal_line(
+                    ui.painter(),
+                    r.left() - 14.0,
+                    r.right() + 14.0,
+                    r.bottom() + 8.0,
+                    base,
+                );
             });
     }
 
@@ -171,22 +197,49 @@ impl App {
         let v = ui.visuals().clone();
         let focused = ctx.memory(|m| m.has_focus(id));
         let stroke = if focused {
-            Stroke::new(1.5_f32, v.selection.bg_fill)
+            Stroke::new(1.5_f32, v.strong_text_color())
         } else {
-            Stroke::new(1.0_f32, v.widgets.noninteractive.bg_stroke.color)
+            Stroke::new(1.0_f32, theme::line(&v))
         };
         let frame = egui::Frame::default()
             .fill(v.extreme_bg_color)
             .stroke(stroke)
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(8, 2));
+            .corner_radius(CornerRadius::ZERO)
+            .inner_margin(Margin {
+                left: 0,
+                right: 8,
+                top: 0,
+                bottom: 0,
+            });
         let inner = frame.show(ui, |ui| {
             ui.set_width(width);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("🔍").color(v.weak_text_color()));
+                // Kennfeld links (Label-Paar wie „SUCHE | …“)
+                let (key, _) = ui.allocate_exact_size(vec2(62.0, 30.0), Sense::hover());
+                ui.painter().rect_filled(
+                    key,
+                    0.0,
+                    if focused { theme::YELLOW } else { theme::INK },
+                );
+                ui.painter().text(
+                    key.center(),
+                    Align2::CENTER_CENTER,
+                    "SUCHE",
+                    FontId::monospace(11.0),
+                    if focused {
+                        theme::ON_ACCENT
+                    } else {
+                        theme::YELLOW
+                    },
+                );
                 let mut scope = self.filter.scope;
                 egui::ComboBox::from_id_salt("scope")
-                    .selected_text(RichText::new(scope.label()).color(v.selection.bg_fill))
+                    .selected_text(
+                        RichText::new(scope.label().to_uppercase())
+                            .monospace()
+                            .size(11.5)
+                            .color(v.strong_text_color()),
+                    )
                     .width(92.0)
                     .show_ui(ui, |ui| {
                         for s in SearchScope::ALL {
@@ -292,47 +345,43 @@ impl App {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(anchor.width() - 16.0);
                     ui.label(
-                        RichText::new("VORSCHLÄGE  ·  ↑↓ wählen, Tab/Enter übernehmen")
-                            .size(10.5)
+                        RichText::new("VORSCHLÄGE // ↑↓ WÄHLEN · TAB/ENTER ÜBERNEHMEN")
+                            .monospace()
+                            .size(10.0)
                             .weak(),
                     );
                     for (i, s) in sugg.iter().enumerate() {
                         let (rect, resp) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
                         let v = ui.visuals();
-                        if i == self.search_sel || resp.hovered() {
+                        let active = i == self.search_sel || resp.hovered();
+                        if active {
+                            ui.painter()
+                                .rect_filled(rect, 0.0, v.widgets.hovered.weak_bg_fill);
                             ui.painter().rect_filled(
-                                rect,
-                                6.0,
-                                v.selection.bg_fill.gamma_multiply(0.22),
+                                Rect::from_min_size(rect.min, vec2(3.0, rect.height())),
+                                0.0,
+                                theme::YELLOW,
                             );
                         }
-                        let badge_col = match s.scope {
-                            SearchScope::Category => Color32::from_rgb(102, 187, 106),
-                            SearchScope::Tag => Color32::from_rgb(255, 160, 60),
-                            SearchScope::Camera => Color32::from_rgb(66, 165, 245),
-                            SearchScope::Lens => Color32::from_rgb(171, 71, 188),
-                            _ => v.weak_text_color(),
-                        };
                         let badge = Rect::from_min_size(
-                            rect.left_center() + vec2(6.0, -9.0),
-                            vec2(74.0, 18.0),
+                            rect.left_center() + vec2(8.0, -9.0),
+                            vec2(78.0, 18.0),
                         );
-                        ui.painter()
-                            .rect_filled(badge, 9.0, badge_col.gamma_multiply(0.25));
+                        ui.painter().rect_filled(badge, 0.0, theme::INK);
                         ui.painter().text(
                             badge.center(),
                             Align2::CENTER_CENTER,
-                            s.scope.label(),
-                            FontId::proportional(11.0),
-                            badge_col,
+                            s.scope.label().to_uppercase(),
+                            FontId::monospace(10.0),
+                            theme::YELLOW,
                         );
                         let count = fmt_count(s.count);
                         ui.painter().text(
                             rect.right_center() - vec2(8.0, 0.0),
                             Align2::RIGHT_CENTER,
                             &count,
-                            FontId::proportional(12.0),
+                            FontId::monospace(11.0),
                             v.weak_text_color(),
                         );
                         let g = theme::elide(
@@ -366,11 +415,10 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             let v = ui.visuals().clone();
-            let accent = v.selection.bg_fill;
-            let fill = accent.gamma_multiply(0.18);
-            let stroke = Stroke::new(1.0_f32, accent.gamma_multiply(0.6));
+            let fill = v.extreme_bg_color;
+            let stroke = Stroke::new(1.0_f32, v.strong_text_color());
             let fg = v.strong_text_color();
-            ui.label(RichText::new("Filter:").weak());
+            ui.label(RichText::new("FILTER //").monospace().size(11.0).weak());
             let f = self.filter.clone();
             match f.category {
                 CategoryFilter::All => {}
@@ -382,9 +430,9 @@ impl App {
                 CategoryFilter::Category(id) => {
                     if chip(
                         ui,
-                        format!("● {}  ✖", self.category_name(id)),
-                        cat_color(id).gamma_multiply(0.3),
-                        fg,
+                        format!("■ {}  ✖", self.category_name(id)),
+                        cat_color(id),
+                        theme::on_color(cat_color(id)),
                         Stroke::new(1.0_f32, cat_color(id)),
                     )
                     .clicked()
@@ -394,7 +442,8 @@ impl App {
                 }
             }
             if let Some(t) = f.tag {
-                if chip(ui, format!("# {}  ✖", self.tag_name(t)), fill, fg, stroke).clicked() {
+                let name = format!("{}  ✖", self.tag_name(t));
+                if theme::tag_chip(ui, &name, None, true).clicked() {
                     actions.push(Action::ToggleTagFilter(t));
                 }
             }
@@ -426,7 +475,7 @@ impl App {
                 let neg = if t.negate { "nicht " } else { "" };
                 if chip(
                     ui,
-                    format!("🔍 {}: {neg}{}  ✖", t.scope.label(), t.value),
+                    format!("{}: {neg}{}  ✖", t.scope.label().to_uppercase(), t.value),
                     fill,
                     fg,
                     stroke,
@@ -439,7 +488,14 @@ impl App {
             if let Some(i) = remove_term {
                 self.remove_search_term(i);
             }
-            if ui.link("Alle zurücksetzen").clicked() {
+            if ui
+                .link(
+                    RichText::new("[ ALLE ZURÜCKSETZEN ]")
+                        .monospace()
+                        .size(11.0),
+                )
+                .clicked()
+            {
                 actions.push(Action::ResetFilters);
             }
         });
@@ -448,10 +504,28 @@ impl App {
     // ================================================================ Statusleiste
 
     pub(super) fn status_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        let frame =
-            egui::Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(14, 5));
+        let dark = ctx.style().visuals.dark_mode;
+        let band = if dark {
+            Color32::from_rgb(6, 6, 7)
+        } else {
+            theme::INK
+        };
+        let frame = egui::Frame::default()
+            .fill(band)
+            .inner_margin(Margin::symmetric(14, 5));
         egui::TopBottomPanel::bottom("status").frame(frame).show(ctx, |ui| {
+            // Im dunklen Band immer helle Schrift
+            {
+                let v = ui.visuals_mut();
+                v.override_text_color = Some(Color32::from_gray(205));
+                v.widgets.inactive.weak_bg_fill = Color32::from_gray(40);
+                v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(80));
+                v.widgets.hovered.weak_bg_fill = Color32::from_gray(60);
+                v.extreme_bg_color = Color32::from_gray(40);
+                v.warn_fg_color = theme::YELLOW;
+            }
             ui.horizontal(|ui| {
+                ui.label(RichText::new("■ SYS").monospace().size(10.5).color(theme::YELLOW));
                 if let Some(job) = &self.scan {
                     let p = &job.progress;
                     let root = p.current_root.lock().map(|s| root_label(&s)).unwrap_or_default();
@@ -466,7 +540,7 @@ impl App {
                             ui.add(
                                 egui::ProgressBar::new(done as f32 / total.max(1) as f32)
                                     .desired_width(240.0)
-                                    .corner_radius(CornerRadius::same(6))
+                                    .corner_radius(CornerRadius::ZERO)
                                     .text(format!("Analysiere {} / {}", fmt_count(done), fmt_count(total))),
                             );
                         }
@@ -486,7 +560,7 @@ impl App {
                     ui.add(
                         egui::ProgressBar::new(done as f32 / total.max(1) as f32)
                             .desired_width(220.0)
-                            .corner_radius(CornerRadius::same(6))
+                            .corner_radius(CornerRadius::ZERO)
                             .text(format!("{}: {} / {}", job.label, fmt_count(done), fmt_count(total))),
                     );
                     if ui.small_button("Abbrechen").clicked() {
@@ -504,19 +578,20 @@ impl App {
                     }
                     ui.separator();
                 }
-                ui.add(egui::Label::new(RichText::new(&self.status).weak()).truncate());
+                ui.add(egui::Label::new(RichText::new(&self.status).size(12.5)).truncate());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "{} von {} Fotos · {}",
+                            "{} / {} FOTOS  ·  {}",
                             fmt_count(self.ids.len() as u64),
                             fmt_count(self.stats.photos),
                             human_bytes(self.stats.bytes)
                         ))
-                        .weak(),
+                        .monospace()
+                        .size(11.0),
                     );
                     if !self.selection.is_empty() {
-                        ui.label(RichText::new(format!("{} ausgewählt", fmt_count(self.selection.len() as u64))).color(ui.visuals().selection.bg_fill).strong());
+                        ui.label(RichText::new(format!("[ {} AUSGEWÄHLT ]", fmt_count(self.selection.len() as u64))).monospace().size(11.0).color(theme::YELLOW));
                     }
                 });
             });
@@ -739,25 +814,9 @@ impl App {
         let tags = self.tags.clone();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-            let v = ui.visuals().clone();
             for t in &tags {
                 let selected = self.filter.tag == Some(t.id);
-                let (fill, fg, stroke) = if selected {
-                    (v.selection.bg_fill, Color32::WHITE, Stroke::NONE)
-                } else {
-                    (
-                        v.widgets.inactive.weak_bg_fill,
-                        v.text_color(),
-                        Stroke::NONE,
-                    )
-                };
-                let resp = chip(
-                    ui,
-                    format!("#{}  {}", t.name, fmt_count(t.count)),
-                    fill,
-                    fg,
-                    stroke,
-                );
+                let resp = theme::tag_chip(ui, &t.name, Some(&fmt_count(t.count)), selected);
                 if resp.clicked() {
                     actions.push(Action::ToggleTagFilter(t.id));
                 }
@@ -938,22 +997,40 @@ impl App {
                 let w = ui.available_width();
                 let h = (w * ts.y / ts.x).min(w * 1.2);
                 let size = ts * (h / ts.y).min(w / ts.x);
-                ui.vertical_centered(|ui| {
-                    ui.add(
-                        egui::Image::new((tex.id(), size)).corner_radius(CornerRadius::same(10)),
-                    );
-                });
-                ui.add_space(6.0);
+                let resp = ui
+                    .vertical_centered(|ui| ui.add(egui::Image::new((tex.id(), size))))
+                    .inner;
+                theme::corner_brackets(
+                    ui.painter(),
+                    resp.rect.expand(4.0),
+                    12.0,
+                    Stroke::new(2.0_f32, v.strong_text_color()),
+                );
+                ui.add_space(8.0);
             }
             if let Some(m) = metas.first() {
-                ui.label(RichText::new(&m.name).size(16.0).strong());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("[").size(18.0).color(v.weak_text_color()));
+                    ui.label(
+                        RichText::new(&m.name)
+                            .size(16.0)
+                            .strong()
+                            .color(v.strong_text_color()),
+                    );
+                    ui.label(RichText::new("]").size(18.0).color(v.weak_text_color()));
+                });
                 ui.add_space(4.0);
                 egui::Grid::new("details")
                     .num_columns(2)
                     .spacing([10.0, 5.0])
                     .show(ui, |ui| {
                         let row = |ui: &mut egui::Ui, k: &str, val: String| {
-                            ui.label(RichText::new(k).weak());
+                            ui.label(
+                                RichText::new(k.to_uppercase())
+                                    .monospace()
+                                    .size(10.5)
+                                    .weak(),
+                            );
                             ui.add(egui::Label::new(val).wrap());
                             ui.end_row();
                         };
@@ -1046,18 +1123,18 @@ impl App {
                 let col = cat_color(c.id);
                 let key = c.hotkey.map(|k| format!("{k} · ")).unwrap_or_default();
                 let (fill, fg, label) = if inspect && have == n {
-                    (col, theme::on_color(col), format!("✔ {key}{}", c.name))
+                    (col, theme::on_color(col), format!("■ {key}{}", c.name))
                 } else if have > 0 {
                     (
-                        col.gamma_multiply(0.35),
+                        col.gamma_multiply(0.3),
                         v.strong_text_color(),
-                        format!("◐ {key}{}  {have}/{n}", c.name),
+                        format!("◩ {key}{}  {have}/{n}", c.name),
                     )
                 } else {
                     (
                         Color32::TRANSPARENT,
                         v.text_color(),
-                        format!("{key}{}", c.name),
+                        format!("□ {key}{}", c.name),
                     )
                 };
                 if chip(ui, label, fill, fg, Stroke::new(1.0_f32, col))
@@ -1091,17 +1168,12 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
                 for (id, have) in &tag_counts {
                     let name = self.tag_name(*id);
-                    let label = if *have == n {
-                        format!("#{name}  ✖")
+                    let suffix = if *have == n {
+                        "✖".to_string()
                     } else {
-                        format!("#{name}  {have}/{n}  ✖")
+                        format!("{have}/{n} ✖")
                     };
-                    let fill = if *have == n {
-                        v.selection.bg_fill
-                    } else {
-                        v.selection.bg_fill.gamma_multiply(0.35)
-                    };
-                    if chip(ui, label, fill, Color32::WHITE, Stroke::NONE)
+                    if theme::tag_chip(ui, &name, Some(&suffix), *have == n)
                         .on_hover_text("Tag von der Auswahl entfernen")
                         .clicked()
                     {
@@ -1146,11 +1218,12 @@ impl App {
             ui.add_space(2.0);
             ui.label(
                 RichText::new(if typed.is_empty() {
-                    "Häufig verwendet"
+                    "HÄUFIG VERWENDET //"
                 } else {
-                    "Vorschläge"
+                    "VORSCHLÄGE //"
                 })
-                .size(11.0)
+                .monospace()
+                .size(10.0)
                 .weak(),
             );
             ui.horizontal_wrapped(|ui| {
@@ -1161,7 +1234,7 @@ impl App {
                         format!("+ {}", t.name),
                         Color32::TRANSPARENT,
                         v.text_color(),
-                        Stroke::new(1.0_f32, v.widgets.hovered.bg_stroke.color),
+                        Stroke::new(1.0_f32, theme::line(&v)),
                     )
                     .clicked()
                     {
@@ -1230,11 +1303,10 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
         if ui.is_rect_visible(rect) {
             let v = ui.visuals().clone();
-            let accent = v.selection.bg_fill;
             let selected = self.selection.contains(&id);
             let hovered = resp.hovered();
             let painter = ui.painter().clone();
-            painter.rect_filled(rect, 10.0, theme::tile(&v));
+            painter.rect_filled(rect, 0.0, theme::tile(&v));
 
             if let Some((tex, used)) = self.textures.get_mut(&id) {
                 *used = self.frame_no;
@@ -1252,17 +1324,16 @@ impl App {
                     };
                     egui::Image::new((tex.id(), rect.size()))
                         .uv(uv)
-                        .corner_radius(CornerRadius::same(10))
                         .paint_at(ui, rect);
                 } else {
-                    let inner = rect.shrink(5.0);
+                    let inner = rect.shrink(6.0);
                     let scale = (inner.width() / ts.x).min(inner.height() / ts.y);
                     let r = Rect::from_center_size(inner.center(), ts * scale);
-                    egui::Image::new((tex.id(), r.size()))
-                        .corner_radius(CornerRadius::same(6))
-                        .paint_at(ui, r);
+                    egui::Image::new((tex.id(), r.size())).paint_at(ui, r);
                 }
             } else {
+                // Platzhalter: Schraffur + Dateityp
+                theme::hatch(&painter, rect, theme::line(&v), 9.0);
                 let label = if self.failed.contains(&id) {
                     self.meta
                         .get(&id)
@@ -1273,45 +1344,43 @@ impl App {
                         })
                         .unwrap_or_else(|| "?".into())
                 } else {
-                    "…".to_string()
+                    "LADEN …".to_string()
                 };
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    label,
-                    FontId::proportional(15.0),
-                    v.weak_text_color(),
-                );
+                let g = painter.layout_no_wrap(label, FontId::monospace(11.0), v.weak_text_color());
+                let br = Rect::from_center_size(rect.center(), g.size() + vec2(12.0, 6.0));
+                painter.rect_filled(br, 0.0, theme::tile(&v));
+                painter.galley(br.center() - g.size() / 2.0, g, v.weak_text_color());
             }
 
-            if hovered && !selected {
-                painter.rect_filled(rect, 10.0, Color32::from_white_alpha(10));
-            }
             let meta = self.meta.get(&id);
-            // Name beim Überfahren
-            let mut dots_y = rect.bottom() - 13.0;
+            let mut dots_y = rect.bottom() - 12.0;
             if hovered {
+                // Eckmarkierungen + Namensleiste
+                if !selected {
+                    theme::corner_brackets(
+                        &painter,
+                        rect.shrink(4.0),
+                        14.0,
+                        Stroke::new(2.0_f32, theme::YELLOW),
+                    );
+                }
                 if let Some(m) = meta {
-                    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 26.0), rect.max);
+                    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 24.0), rect.max);
+                    painter.rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(12, 12, 14, 215));
                     painter.rect_filled(
-                        bar,
-                        CornerRadius {
-                            nw: 0,
-                            ne: 0,
-                            sw: 10,
-                            se: 10,
-                        },
-                        Color32::from_black_alpha(165),
+                        Rect::from_min_size(bar.min, vec2(4.0, bar.height())),
+                        0.0,
+                        theme::YELLOW,
                     );
                     let g = theme::elide(
                         ui,
                         &m.name,
-                        FontId::proportional(12.0),
+                        FontId::monospace(11.0),
                         Color32::WHITE,
-                        bar.width() - 16.0,
+                        bar.width() - 20.0,
                     );
                     painter.galley(
-                        pos2(bar.left() + 8.0, bar.center().y - g.size().y / 2.0),
+                        pos2(bar.left() + 10.0, bar.center().y - g.size().y / 2.0),
                         g,
                         Color32::WHITE,
                     );
@@ -1319,52 +1388,64 @@ impl App {
                 }
             }
             if let Some(m) = meta {
-                // Kategorie-Punkte unten links
-                let mut x = rect.left() + 13.0;
+                // Kategorie-Marker: kleine Quadrate unten links
+                let mut x = rect.left() + 8.0;
                 for cid in &m.categories {
-                    let p = pos2(x, dots_y);
-                    painter.circle_filled(p, 6.0, cat_color(*cid));
-                    painter.circle_stroke(
-                        p,
-                        6.0,
-                        Stroke::new(1.5_f32, Color32::from_black_alpha(150)),
-                    );
+                    let r = Rect::from_min_size(pos2(x, dots_y - 5.0), vec2(10.0, 10.0));
+                    painter.rect_filled(r.expand(1.5), 0.0, theme::INK);
+                    painter.rect_filled(r, 0.0, cat_color(*cid));
                     x += 14.0;
                 }
-                // Tag-Anzahl oben links
+                // Tag-Anzahl oben links als Label-Paar
                 if !m.tags.is_empty() {
-                    let text = format!("# {}", m.tags.len());
-                    let g =
-                        painter.layout_no_wrap(text, FontId::proportional(11.0), Color32::WHITE);
-                    let pill = Rect::from_min_size(
-                        rect.left_top() + vec2(9.0, 9.0),
-                        vec2(g.size().x + 12.0, 18.0),
+                    let g = painter.layout_no_wrap(
+                        m.tags.len().to_string(),
+                        FontId::monospace(10.5),
+                        Color32::WHITE,
                     );
-                    painter.rect_filled(pill, 9.0, Color32::from_black_alpha(150));
-                    painter.galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
+                    let key =
+                        Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), vec2(16.0, 18.0));
+                    let val = Rect::from_min_size(key.right_top(), vec2(g.size().x + 10.0, 18.0));
+                    painter.rect_filled(key, 0.0, theme::YELLOW);
+                    painter.text(
+                        key.center(),
+                        Align2::CENTER_CENTER,
+                        "#",
+                        FontId::monospace(10.5),
+                        theme::ON_ACCENT,
+                    );
+                    painter.rect_filled(val, 0.0, Color32::from_rgba_unmultiplied(12, 12, 14, 210));
+                    painter.galley(val.center() - g.size() / 2.0, g, Color32::WHITE);
                 }
             }
             if selected {
                 painter.rect_stroke(
                     rect,
-                    10.0,
-                    Stroke::new(3.0_f32, accent),
+                    0.0,
+                    Stroke::new(4.0_f32, theme::YELLOW),
                     egui::StrokeKind::Inside,
                 );
-                let c = rect.right_top() + vec2(-15.0, 15.0);
-                painter.circle_filled(c, 10.0, accent);
+                painter.rect_stroke(
+                    rect.shrink(4.0),
+                    0.0,
+                    Stroke::new(1.0_f32, theme::INK),
+                    egui::StrokeKind::Inside,
+                );
+                let badge =
+                    Rect::from_min_size(rect.right_top() + vec2(-26.0, 0.0), vec2(26.0, 22.0));
+                painter.rect_filled(badge, 0.0, theme::YELLOW);
                 painter.text(
-                    c,
+                    badge.center(),
                     Align2::CENTER_CENTER,
                     "✔",
-                    FontId::proportional(12.0),
-                    Color32::WHITE,
+                    FontId::proportional(13.0),
+                    theme::ON_ACCENT,
                 );
             } else if self.cursor == Some(idx) {
                 painter.rect_stroke(
                     rect,
-                    10.0,
-                    Stroke::new(1.5_f32, accent.gamma_multiply(0.7)),
+                    0.0,
+                    Stroke::new(2.0_f32, v.strong_text_color()),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1385,37 +1466,94 @@ impl App {
     // ================================================================ Leerer Zustand
 
     pub(super) fn empty_state(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.25).max(20.0));
-            if self.roots.is_empty() {
-                ui.add(egui::Image::new((self.logo.id(), vec2(112.0, 112.0))));
-                ui.add_space(12.0);
-                ui.label(RichText::new("Willkommen bei Phototool").size(26.0).strong());
-                ui.add_space(4.0);
-                ui.label(RichText::new("Füge einen Fotoordner hinzu – auch mehrere Terabyte sind kein Problem.\nDer Scan startet automatisch und läuft im Hintergrund.").weak());
-                ui.add_space(16.0);
-                let btn = egui::Button::new(RichText::new("📁  Fotoordner hinzufügen").size(16.0).color(Color32::WHITE))
-                    .fill(ui.visuals().selection.bg_fill)
-                    .corner_radius(CornerRadius::same(10))
-                    .min_size(vec2(240.0, 42.0));
-                if ui.add(btn).clicked() {
-                    actions.push(Action::AddRoot);
-                }
-            } else if self.scan.is_some() {
-                ui.spinner();
-                ui.label(RichText::new("Fotos werden eingelesen …").size(18.0));
-            } else {
-                ui.label(RichText::new("🔍").size(48.0).weak());
-                ui.label(RichText::new("Keine Fotos gefunden").size(20.0).strong());
-                ui.label(RichText::new("Für diese Filter- und Suchkombination gibt es keine Treffer.").weak());
-                ui.add_space(10.0);
-                if ui.button("Filter zurücksetzen").clicked() {
-                    actions.push(Action::ResetFilters);
-                }
+        // Schraffierter Hintergrund mit Rahmen und Eckmarken
+        let area = ui.available_rect_before_wrap();
+        let v = ui.visuals().clone();
+        theme::hatch(
+            ui.painter(),
+            area,
+            theme::line(&v).gamma_multiply(0.5),
+            14.0,
+        );
+        theme::corner_brackets(
+            ui.painter(),
+            area.shrink(10.0),
+            28.0,
+            Stroke::new(2.0_f32, v.strong_text_color()),
+        );
+        let card_w = 520.0_f32.min(area.width() - 40.0);
+        let card = Rect::from_center_size(area.center(), vec2(card_w, 230.0));
+        ui.painter().rect_filled(card, 0.0, v.panel_fill);
+        ui.painter().rect_stroke(
+            card,
+            0.0,
+            Stroke::new(1.0_f32, v.strong_text_color()),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(card.min, vec2(card.width(), 6.0)),
+            0.0,
+            theme::YELLOW,
+        );
+        let mut child =
+            ui.new_child(egui::UiBuilder::new().max_rect(card.shrink2(vec2(28.0, 26.0))));
+        let ui = &mut child;
+        if self.roots.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::new((self.logo.id(), vec2(56.0, 56.0))));
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("// INITIALISIERUNG")
+                            .monospace()
+                            .size(10.5)
+                            .weak(),
+                    );
+                    ui.label(
+                        RichText::new("[ WILLKOMMEN ]")
+                            .size(26.0)
+                            .strong()
+                            .color(v.strong_text_color()),
+                    );
+                });
+            });
+            ui.add_space(10.0);
+            ui.label("Füge einen Fotoordner hinzu – auch mehrere Terabyte sind kein Problem. Der Scan startet automatisch und läuft im Hintergrund.");
+            ui.add_space(16.0);
+            if ui
+                .add(theme::primary_button("📁  FOTOORDNER HINZUFÜGEN").min_size(vec2(260.0, 40.0)))
+                .clicked()
+            {
+                actions.push(Action::AddRoot);
             }
-        });
+        } else if self.scan.is_some() {
+            ui.label(RichText::new("// SCAN LÄUFT").monospace().size(10.5).weak());
+            ui.label(
+                RichText::new("[ FOTOS WERDEN EINGELESEN ]")
+                    .size(22.0)
+                    .strong()
+                    .color(v.strong_text_color()),
+            );
+            ui.add_space(10.0);
+            ui.spinner();
+        } else {
+            ui.label(RichText::new("// 0 TREFFER").monospace().size(10.5).weak());
+            ui.label(
+                RichText::new("[ KEINE FOTOS GEFUNDEN ]")
+                    .size(22.0)
+                    .strong()
+                    .color(v.strong_text_color()),
+            );
+            ui.add_space(8.0);
+            ui.label("Für diese Filter- und Suchkombination gibt es keine Treffer.");
+            ui.add_space(14.0);
+            if ui
+                .add(theme::primary_button("FILTER ZURÜCKSETZEN").min_size(vec2(200.0, 34.0)))
+                .clicked()
+            {
+                actions.push(Action::ResetFilters);
+            }
+        }
     }
-
     // ================================================================ Einzelansicht
 
     pub(super) fn preview_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -1433,21 +1571,30 @@ impl App {
         let mut close = false;
 
         ui.horizontal(|ui| {
-            if ui.button("⬅ Übersicht").on_hover_text("Esc").clicked() {
+            if ui
+                .add(theme::primary_button("⬅ ÜBERSICHT"))
+                .on_hover_text("Esc")
+                .clicked()
+            {
                 close = true;
             }
             ui.label(
                 RichText::new(format!(
-                    "{} / {}",
+                    "{:0>3} / {}",
                     fmt_count(idx as u64 + 1),
                     fmt_count(n as u64)
                 ))
+                .monospace()
                 .weak(),
             );
             if let Some(m) = &meta {
                 ui.separator();
-                ui.label(RichText::new(&m.name).strong());
-                ui.label(RichText::new(&m.date).weak());
+                ui.label(
+                    RichText::new(format!("[ {} ]", m.name))
+                        .strong()
+                        .color(ui.visuals().strong_text_color()),
+                );
+                ui.label(RichText::new(&m.date).monospace().size(11.5).weak());
             }
         });
         ui.add_space(4.0);
@@ -1459,14 +1606,14 @@ impl App {
                 let on = meta.as_ref().is_some_and(|m| m.categories.contains(&c.id));
                 let key = c.hotkey.map(|k| format!("{k} · ")).unwrap_or_default();
                 let col = cat_color(c.id);
-                let (fill, fg) = if on {
-                    (col, theme::on_color(col))
+                let (fill, fg, mark) = if on {
+                    (col, theme::on_color(col), "■")
                 } else {
-                    (Color32::TRANSPARENT, v.text_color())
+                    (Color32::TRANSPARENT, v.text_color(), "□")
                 };
                 if chip(
                     ui,
-                    format!("{key}{}", c.name),
+                    format!("{mark} {key}{}", c.name),
                     fill,
                     fg,
                     Stroke::new(1.0_f32, col),
@@ -1478,13 +1625,7 @@ impl App {
             }
             if let Some(m) = &meta {
                 for t in &m.tags {
-                    chip(
-                        ui,
-                        format!("#{}", self.tag_name(*t)),
-                        v.selection.bg_fill.gamma_multiply(0.3),
-                        v.strong_text_color(),
-                        Stroke::NONE,
-                    );
+                    theme::tag_chip(ui, &self.tag_name(*t), None, false);
                 }
             }
         });
@@ -1503,9 +1644,13 @@ impl App {
             let ts = tex.size_vec2();
             let scale = (avail.width() / ts.x).min(avail.height() / ts.y);
             let r = Rect::from_center_size(avail.center(), ts * scale);
-            egui::Image::new((tex.id(), r.size()))
-                .corner_radius(CornerRadius::same(8))
-                .paint_at(ui, r);
+            egui::Image::new((tex.id(), r.size())).paint_at(ui, r);
+            theme::corner_brackets(
+                ui.painter(),
+                r.expand(6.0),
+                22.0,
+                Stroke::new(2.0_f32, theme::YELLOW),
+            );
         }
         let loading = p.tex.as_ref().is_none_or(|(tid, _)| *tid != id);
         if let Some((eid, err)) = &p.error {
@@ -1595,10 +1740,17 @@ impl App {
                         ui.label(RichText::new(format!("Tag „#{name}“ löschen?")).strong());
                         ui.label(format!("Der Tag wird von {} Fotos entfernt. Die Dateien bleiben erhalten.", fmt_count(*count)));
                     }
-                    Confirm::Export { name, count, dest, mode, by_year, .. } => {
+                    Confirm::Export { source, name, count, dest, mode, by_year } => {
                         let verb = if *mode == ExportMode::Move { "verschieben" } else { "kopieren" };
-                        ui.label(RichText::new(format!("{} Fotos aus „{name}“ {verb} nach:", fmt_count(*count))).strong());
-                        ui.monospace(dest.join(sanitize_filename(name)).display().to_string());
+                        let target = if source.uses_subfolder() {
+                            ui.label(RichText::new(format!("{} Fotos aus „{name}“ {verb} nach:", fmt_count(*count))).strong());
+                            dest.join(sanitize_filename(name))
+                        } else {
+                            ui.label(RichText::new(format!("{} ausgewählte Fotos {verb} nach:", fmt_count(*count))).strong());
+                            dest.clone()
+                        };
+                        ui.monospace(target.display().to_string());
+                        ui.label(RichText::new("Gleichnamige Dateien im Ziel werden nicht überschrieben, sondern als „name_1.jpg“ abgelegt.").weak().size(12.0));
                         ui.checkbox(by_year, "Unterordner pro Jahr anlegen");
                         if *mode == ExportMode::Move {
                             ui.colored_label(
@@ -1611,8 +1763,7 @@ impl App {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let yes = egui::Button::new(RichText::new("Ja, ausführen").color(Color32::WHITE))
-                        .fill(ui.visuals().selection.bg_fill);
+                    let yes = theme::primary_button("JA, AUSFÜHREN");
                     if ui.add(yes).clicked() {
                         decision = Some(true);
                     }

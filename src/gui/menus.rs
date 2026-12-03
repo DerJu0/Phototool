@@ -2,7 +2,7 @@
 
 use super::theme::cat_color;
 use super::*;
-use eframe::egui::{CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{Color32, CornerRadius, Margin, RichText, Stroke};
 use phototool::util::human_bytes;
 
 /// Symbol für „alle“, „einige“ oder „keine“ der ausgewählten Fotos.
@@ -42,9 +42,7 @@ impl App {
                     if let Some((t, _)) = self.textures.get(&m.id) {
                         let s = t.size_vec2();
                         let k = 56.0 / s.x.max(s.y);
-                        ui.add(
-                            egui::Image::new((t.id(), s * k)).corner_radius(CornerRadius::same(5)),
-                        );
+                        ui.add(egui::Image::new((t.id(), s * k)));
                     }
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&m.name).strong());
@@ -131,6 +129,25 @@ impl App {
         }
         ui.separator();
 
+        let label = if n == 1 { "Foto" } else { "Fotos" };
+        if ui
+            .button(format!("📤  {label} in Ordner kopieren …"))
+            .clicked()
+        {
+            self.deferred
+                .push(Action::AskCopySelection(ExportMode::Copy));
+            ui.close_menu();
+        }
+        if ui
+            .button(format!("📦  {label} in Ordner verschieben …"))
+            .clicked()
+        {
+            self.deferred
+                .push(Action::AskCopySelection(ExportMode::Move));
+            ui.close_menu();
+        }
+        ui.separator();
+
         ui.menu_button("🏷  Kategorien", |ui| {
             if self.categories.is_empty() {
                 ui.label(RichText::new("Noch keine Kategorien angelegt").weak());
@@ -194,19 +211,32 @@ impl App {
         if n < 2 {
             return;
         }
-        let v = ui.visuals().clone();
-        let accent = v.selection.bg_fill;
+        // Gelbes Signalband mit schwarzer Schrift
         egui::Frame::default()
-            .fill(accent.gamma_multiply(0.16))
-            .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.5)))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(12, 6))
+            .fill(super::theme::YELLOW)
+            .stroke(Stroke::new(1.0_f32, super::theme::INK))
+            .corner_radius(CornerRadius::ZERO)
+            .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
+                {
+                    let ink = super::theme::INK;
+                    let v = ui.visuals_mut();
+                    v.override_text_color = Some(ink);
+                    v.widgets.inactive.weak_bg_fill = Color32::from_black_alpha(18);
+                    v.widgets.inactive.bg_fill = Color32::from_black_alpha(18);
+                    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, ink);
+                    v.widgets.hovered.weak_bg_fill = Color32::from_black_alpha(50);
+                    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ink);
+                    v.widgets.open.weak_bg_fill = Color32::from_black_alpha(50);
+                }
                 ui.horizontal(|ui| {
+                    let (key, _) = ui.allocate_exact_size(egui::vec2(30.0, 24.0), egui::Sense::hover());
+                    ui.painter().rect_filled(key, 0.0, super::theme::INK);
+                    ui.painter().text(key.center(), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(14.0), super::theme::YELLOW);
                     ui.label(
-                        RichText::new(format!("✔ {} ausgewählt", fmt_count(n as u64)))
-                            .strong()
-                            .color(accent),
+                        RichText::new(format!("{} AUSGEWÄHLT", fmt_count(n as u64)))
+                            .monospace()
+                            .strong(),
                     );
                     ui.separator();
                     ui.menu_button("🏷 Kategorie", |ui| {
@@ -261,29 +291,28 @@ impl App {
                             });
                     });
                     if ui
-                        .button("ℹ Details")
-                        .on_hover_text("Kategorien und Tags der Auswahl im Info-Bereich")
+                        .button("📤 Kopieren …")
+                        .on_hover_text(
+                            "Ausgewählte Fotos in einen Ordner kopieren (Strg + Umschalt + C)",
+                        )
                         .clicked()
                     {
-                        self.show_inspector = true;
+                        actions.push(Action::AskCopySelection(ExportMode::Copy));
+                    }
+                    if ui.button("📦 Verschieben …").clicked() {
+                        actions.push(Action::AskCopySelection(ExportMode::Move));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .button("✖ Auswahl aufheben")
-                            .on_hover_text("Esc")
+                            .button("✖")
+                            .on_hover_text(
+                                "Auswahl aufheben (Esc)\n\nUmschalt + Klick: Bereich wählen\nStrg + Klick: einzeln hinzufügen/entfernen\nRechtsklick: weitere Aktionen",
+                            )
                             .clicked()
                         {
                             actions.push(Action::ClearSelection);
                         }
-                        ui.label(
-                            RichText::new(
-                                "Umschalt+Klick: Bereich · Strg+Klick: einzeln · Rechtsklick: Menü",
-                            )
-                            .weak()
-                            .size(11.5),
-                        );
-                    });
-                });
+                    });                });
             });
         ui.add_space(6.0);
     }
