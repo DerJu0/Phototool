@@ -14,7 +14,7 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Karte:** zeigt anhand der GPS-Daten, wo wie viele Fotos aufgenommen wurden; ein Klick auf einen Punkt zeigt genau diese Fotos.
 * **Wie im Explorer:** Mehrfachauswahl mit Umschalt/Strg, Rechtsklick-Menü mit Bild-Infos und ein Eigenschaften-Fenster mit allen EXIF-Details.
 * **Auswahl kopieren:** beliebig viele markierte Fotos in einem Rutsch in einen anderen Ordner kopieren oder verschieben.
-* **Industrie-Design:** kantige Flächen in Papiergrau, Tintenschwarz und Signalgelb, Mono-Beschriftungen, Eckmarkierungen; helles und dunkles Design, einklappbare Seitenleiste (☰), Info-Bereich mit Bild, EXIF-Daten, Kategorien und Tags, Filter als entfernbare Chips.
+* **Industrie-Design:** kantige Flächen in Papiergrau und Tintenschwarz, Mono-Beschriftungen, Eckmarkierungen; frei wählbare Akzentfarbe (Standard: Signalgelb, unter ⚙ zehn Vorgaben oder jede beliebige Farbe – die Schrift auf der Akzentfläche passt sich automatisch an); helles und dunkles Design, einklappbare Seitenleiste (☰), Info-Bereich mit Bild, EXIF-Daten, Kategorien und Tags, Filter als entfernbare Chips.
 * **Ordnen statt nur markieren:** Kategorien und Tags lassen sich als Ordnerstruktur `Ziel/Name/Jahr/` exportieren, entweder als Kopie oder durch Verschieben.
 * **Sicher:** Originaldateien werden nur beim ausdrücklichen „Verschieben“-Export angefasst. Abgesteckte Laufwerke bleiben samt Kategorien im Index.
 

@@ -221,6 +221,8 @@ struct App {
     sidebar_collapsed: bool,
     /// Breite der rechten Werkzeugleisten-Gruppe (vom letzten Frame)
     toolbar_right_w: f32,
+    /// Akzentfarbe geändert, aber noch nicht gespeichert (Farbwähler wird gezogen)
+    accent_unsaved: bool,
     // Bibliotheksdaten
     categories: Vec<Category>,
     tags: Vec<Tag>,
@@ -265,8 +267,12 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, lib: Library) -> Result<Self> {
-        theme::install(&cc.egui_ctx);
         let db = Db::open(&lib.db_path())?;
+        // Akzentfarbe vor dem Erzeugen der Styles setzen
+        if let Some(c) = db.setting("accent").and_then(|s| theme::parse_hex(&s)) {
+            theme::set_accent(c);
+        }
+        theme::install(&cc.egui_ctx);
         let cache = Arc::new(ThumbCache::new(lib.thumbs_dir()));
         let loader = Loader::new(
             cache,
@@ -327,6 +333,7 @@ impl App {
             deferred: Vec::new(),
             sidebar_collapsed,
             toolbar_right_w: 480.0,
+            accent_unsaved: false,
             categories: Vec::new(),
             tags: Vec::new(),
             years: Vec::new(),
@@ -406,6 +413,15 @@ impl App {
             ThemeChoice::Dark => egui::ThemePreference::Dark,
             ThemeChoice::Light => egui::ThemePreference::Light,
         });
+    }
+
+    /// Neue Akzentfarbe anwenden; save schreibt sie in die Einstellungen.
+    fn set_accent(&mut self, ctx: &egui::Context, c: egui::Color32, save: bool) {
+        theme::set_accent(c);
+        theme::install(ctx);
+        if save {
+            self.save_setting("accent", &theme::accent_hex(c));
+        }
     }
 
     fn set_theme(&mut self, ctx: &egui::Context, t: ThemeChoice) {
@@ -1650,6 +1666,10 @@ impl eframe::App for App {
             }
         }
         self.handle_keys(ctx);
+        if self.accent_unsaved && !ctx.input(|i| i.pointer.any_down()) {
+            self.accent_unsaved = false;
+            self.save_setting("accent", &theme::accent_hex(theme::accent()));
+        }
 
         let mut actions = Vec::new();
         self.toolbar(ctx, &mut actions);

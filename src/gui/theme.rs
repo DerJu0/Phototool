@@ -7,15 +7,63 @@ use eframe::egui::{
     RichText, Sense, Shadow, Stroke, Style, TextStyle, Theme, Ui, Visuals,
 };
 use phototool::util::fmt_count;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Signalgelb – die Akzentfarbe für Auswahl, Markierungen und Hauptaktionen.
+/// Signalgelb – die voreingestellte Akzentfarbe.
 pub const YELLOW: Color32 = Color32::from_rgb(255, 228, 0);
 /// Tintenschwarz.
 pub const INK: Color32 = Color32::from_rgb(20, 20, 22);
-/// Schwarz auf Gelb.
-pub const ON_ACCENT: Color32 = INK;
+
+/// Aktuelle Akzentfarbe (0xRRGGBB) – zur Laufzeit wählbar.
+static ACCENT: AtomicU32 = AtomicU32::new(0xFFE400);
+
+/// Vorgaben für die Akzentfarbe (Name, Farbe).
+pub const ACCENT_PRESETS: [(&str, Color32); 10] = [
+    ("Signalgelb", YELLOW),
+    ("Orange", Color32::from_rgb(255, 122, 26)),
+    ("Rot", Color32::from_rgb(235, 52, 52)),
+    ("Magenta", Color32::from_rgb(232, 0, 122)),
+    ("Violett", Color32::from_rgb(130, 96, 255)),
+    ("Blau", Color32::from_rgb(30, 120, 255)),
+    ("Cyan", Color32::from_rgb(0, 190, 230)),
+    ("Grün", Color32::from_rgb(40, 200, 90)),
+    ("Lime", Color32::from_rgb(190, 235, 30)),
+    ("Weiß", Color32::from_rgb(236, 236, 230)),
+];
+
+/// Die aktuelle Akzentfarbe (Auswahl, Markierungen, Hauptaktionen).
+pub fn accent() -> Color32 {
+    let v = ACCENT.load(Ordering::Relaxed);
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// Lesbare Schrift auf der Akzentfarbe (schwarz oder weiß).
+pub fn on_accent() -> Color32 {
+    on_color(accent())
+}
+
+pub fn set_accent(c: Color32) {
+    ACCENT.store(
+        ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | c.b() as u32,
+        Ordering::Relaxed,
+    );
+}
+
+/// #RRGGBB ↔ Farbe (für die gespeicherte Einstellung).
+pub fn accent_hex(c: Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
+pub fn parse_hex(s: &str) -> Option<Color32> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(s, 16).ok()?;
+    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
 /// Zusatzfarben der Signallinie.
 pub const CYAN: Color32 = Color32::from_rgb(0, 176, 230);
 pub const MAGENTA: Color32 = Color32::from_rgb(232, 0, 122);
@@ -136,8 +184,8 @@ fn common(s: &mut Style) {
         spread: 0,
         color: Color32::from_black_alpha(50),
     };
-    v.selection.bg_fill = YELLOW;
-    v.selection.stroke = Stroke::new(1.0_f32, ON_ACCENT);
+    v.selection.bg_fill = accent();
+    v.selection.stroke = Stroke::new(1.0_f32, on_accent());
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
 }
@@ -196,7 +244,7 @@ fn dark() -> Visuals {
         line,
         rgb(120, 120, 114),
     );
-    v.hyperlink_color = YELLOW;
+    v.hyperlink_color = accent();
     v.warn_fg_color = rgb(255, 170, 40);
     v.error_fg_color = rgb(255, 86, 86);
     v
@@ -298,7 +346,7 @@ pub fn hatch(p: &Painter, r: Rect, color: Color32, gap: f32) {
 pub fn signal_line(p: &Painter, left: f32, right: f32, y: f32, base: Color32) {
     p.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.0_f32, base));
     let mut x = right;
-    for (w, c) in [(28.0, MAGENTA), (56.0, CYAN), (150.0, YELLOW)] {
+    for (w, c) in [(28.0, MAGENTA), (56.0, CYAN), (150.0, accent())] {
         p.line_segment([pos2(x - w, y), pos2(x, y)], Stroke::new(3.0_f32, c));
         x -= w + 4.0;
     }
@@ -337,7 +385,7 @@ pub fn section(ui: &mut Ui, title: &str) {
     p.rect_filled(
         Rect::from_min_size(rect.left_top() + vec2(0.0, 3.0), vec2(4.0, 10.0)),
         0.0,
-        YELLOW,
+        accent(),
     );
     let g = p.layout_no_wrap(
         title.to_uppercase(),
@@ -394,7 +442,7 @@ pub fn nav_item(ui: &mut Ui, item: NavItem) -> Response {
             p.rect_filled(
                 Rect::from_min_size(rect.min, vec2(4.0, rect.height())),
                 0.0,
-                YELLOW,
+                accent(),
             );
         } else if resp.hovered() {
             p.rect_filled(rect, 0.0, v.widgets.hovered.weak_bg_fill);
@@ -422,7 +470,7 @@ pub fn nav_item(ui: &mut Ui, item: NavItem) -> Response {
                 Align2::LEFT_CENTER,
                 i,
                 FontId::proportional(14.0),
-                if item.selected { YELLOW } else { fg },
+                if item.selected { accent() } else { fg },
             );
             x += 22.0;
         }
@@ -430,7 +478,7 @@ pub fn nav_item(ui: &mut Ui, item: NavItem) -> Response {
         let mut right = rect.right() - 8.0;
         if let Some(n) = item.count {
             let col = if item.selected {
-                YELLOW
+                accent()
             } else {
                 v.weak_text_color()
             };
@@ -492,7 +540,11 @@ pub fn tag_chip(ui: &mut Ui, name: &str, suffix: Option<&str>, selected: bool) -
     let v = ui.visuals().clone();
     let font = FontId::proportional(13.0);
     let mono = FontId::monospace(11.0);
-    let value_fg = if selected { ON_ACCENT } else { v.text_color() };
+    let value_fg = if selected {
+        on_accent()
+    } else {
+        v.text_color()
+    };
     let g_name = ui
         .painter()
         .layout_no_wrap(name.to_string(), font, value_fg);
@@ -501,13 +553,13 @@ pub fn tag_chip(ui: &mut Ui, name: &str, suffix: Option<&str>, selected: bool) -
             s.to_string(),
             mono.clone(),
             if selected {
-                ON_ACCENT
+                on_accent()
             } else {
                 v.weak_text_color()
             },
         )
     });
-    let g_hash = ui.painter().layout_no_wrap("#".into(), mono, YELLOW);
+    let g_hash = ui.painter().layout_no_wrap("#".into(), mono, accent());
     let key_w = 18.0;
     let val_w = g_name.size().x + g_suf.as_ref().map_or(0.0, |g| g.size().x + 6.0) + 14.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(key_w + val_w, 22.0), Sense::click());
@@ -524,9 +576,9 @@ pub fn tag_chip(ui: &mut Ui, name: &str, suffix: Option<&str>, selected: bool) -
                 INK
             },
         );
-        p.galley(key.center() - g_hash.size() / 2.0, g_hash, YELLOW);
+        p.galley(key.center() - g_hash.size() / 2.0, g_hash, accent());
         let fill = if selected {
-            YELLOW
+            accent()
         } else if resp.hovered() {
             v.widgets.hovered.weak_bg_fill
         } else {
@@ -566,8 +618,8 @@ pub fn tag_chip(ui: &mut Ui, name: &str, suffix: Option<&str>, selected: bool) -
 
 /// Hauptaktion: gelber Knopf mit schwarzer Schrift.
 pub fn primary_button(text: impl Into<String>) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).color(ON_ACCENT).strong())
-        .fill(YELLOW)
+    egui::Button::new(RichText::new(text.into()).color(on_accent()).strong())
+        .fill(accent())
         .stroke(Stroke::new(1.0_f32, INK))
         .corner_radius(CornerRadius::ZERO)
 }
@@ -601,7 +653,7 @@ pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>) {
                 let edge = if t.error {
                     Color32::from_rgb(255, 70, 70)
                 } else {
-                    YELLOW
+                    accent()
                 };
                 let resp = egui::Frame::default()
                     .fill(INK)
@@ -641,4 +693,23 @@ pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>) {
                 ui.add_space(6.0);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_roundtrip() {
+        let c = Color32::from_rgb(30, 120, 255);
+        assert_eq!(parse_hex(&accent_hex(c)), Some(c));
+        assert_eq!(parse_hex("#ffe400"), Some(YELLOW));
+        assert_eq!(parse_hex("xyz"), None);
+        set_accent(c);
+        assert_eq!(accent(), c);
+        // Blau ist dunkel genug für weiße Schrift, Gelb braucht schwarze
+        assert_eq!(on_accent(), Color32::WHITE);
+        set_accent(YELLOW);
+        assert_eq!(on_accent(), INK);
+    }
 }

@@ -83,6 +83,8 @@ impl App {
                                 }
                             }
                             ui.separator();
+                            self.accent_picker(ui);
+                            ui.separator();
                             let mut crop = self.crop_tiles;
                             if ui
                                 .checkbox(&mut crop, "Kacheln füllen (zuschneiden)")
@@ -191,6 +193,66 @@ impl App {
             });
     }
 
+    /// Akzentfarbe: Farbfelder mit Vorgaben + freie Farbwahl.
+    fn accent_picker(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("AKZENTFARBE").monospace().size(10.5).weak());
+        let current = theme::accent();
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            ui.set_max_width(5.0 * 30.0);
+            for (name, col) in theme::ACCENT_PRESETS {
+                let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(r, 0.0, col);
+                let active = col == current;
+                let border = if active || resp.hovered() {
+                    ui.visuals().strong_text_color()
+                } else {
+                    theme::line(ui.visuals())
+                };
+                p.rect_stroke(
+                    r,
+                    0.0,
+                    Stroke::new(if active { 2.5_f32 } else { 1.0 }, border),
+                    egui::StrokeKind::Outside,
+                );
+                if active {
+                    p.text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        "✔",
+                        FontId::proportional(13.0),
+                        theme::on_color(col),
+                    );
+                }
+                if resp.on_hover_text(name).clicked() {
+                    chosen = Some(col);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let mut c = current;
+            egui::color_picker::color_edit_button_srgba(
+                ui,
+                &mut c,
+                egui::color_picker::Alpha::Opaque,
+            )
+            .on_hover_text("Beliebige Farbe wählen");
+            ui.label(
+                RichText::new(format!("Eigene Farbe  {}", theme::accent_hex(current))).size(12.5),
+            );
+            if c != current {
+                // Sofort anwenden; gespeichert wird, sobald die Maus losgelassen ist
+                self.set_accent(ui.ctx(), c, false);
+                self.accent_unsaved = true;
+            }
+        });
+        if let Some(c) = chosen {
+            self.set_accent(ui.ctx(), c, true);
+        }
+    }
+
     fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
         let ctx = ui.ctx().clone();
         let id = egui::Id::new("search");
@@ -219,7 +281,7 @@ impl App {
                 ui.painter().rect_filled(
                     key,
                     0.0,
-                    if focused { theme::YELLOW } else { theme::INK },
+                    if focused { theme::accent() } else { theme::INK },
                 );
                 ui.painter().text(
                     key.center(),
@@ -227,9 +289,9 @@ impl App {
                     "SUCHE",
                     FontId::monospace(11.0),
                     if focused {
-                        theme::ON_ACCENT
+                        theme::on_accent()
                     } else {
-                        theme::YELLOW
+                        theme::accent()
                     },
                 );
                 let mut scope = self.filter.scope;
@@ -361,7 +423,7 @@ impl App {
                             ui.painter().rect_filled(
                                 Rect::from_min_size(rect.min, vec2(3.0, rect.height())),
                                 0.0,
-                                theme::YELLOW,
+                                theme::accent(),
                             );
                         }
                         let badge = Rect::from_min_size(
@@ -374,7 +436,7 @@ impl App {
                             Align2::CENTER_CENTER,
                             s.scope.label().to_uppercase(),
                             FontId::monospace(10.0),
-                            theme::YELLOW,
+                            theme::accent(),
                         );
                         let count = fmt_count(s.count);
                         ui.painter().text(
@@ -522,10 +584,10 @@ impl App {
                 v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(80));
                 v.widgets.hovered.weak_bg_fill = Color32::from_gray(60);
                 v.extreme_bg_color = Color32::from_gray(40);
-                v.warn_fg_color = theme::YELLOW;
+                v.warn_fg_color = theme::accent();
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("■ SYS").monospace().size(10.5).color(theme::YELLOW));
+                ui.label(RichText::new("■ SYS").monospace().size(10.5).color(theme::accent()));
                 if let Some(job) = &self.scan {
                     let p = &job.progress;
                     let root = p.current_root.lock().map(|s| root_label(&s)).unwrap_or_default();
@@ -591,7 +653,7 @@ impl App {
                         .size(11.0),
                     );
                     if !self.selection.is_empty() {
-                        ui.label(RichText::new(format!("[ {} AUSGEWÄHLT ]", fmt_count(self.selection.len() as u64))).monospace().size(11.0).color(theme::YELLOW));
+                        ui.label(RichText::new(format!("[ {} AUSGEWÄHLT ]", fmt_count(self.selection.len() as u64))).monospace().size(11.0).color(theme::accent()));
                     }
                 });
             });
@@ -1362,7 +1424,7 @@ impl App {
                         &painter,
                         rect.shrink(4.0),
                         14.0,
-                        Stroke::new(2.0_f32, theme::YELLOW),
+                        Stroke::new(2.0_f32, theme::accent()),
                     );
                 }
                 if let Some(m) = meta {
@@ -1371,7 +1433,7 @@ impl App {
                     painter.rect_filled(
                         Rect::from_min_size(bar.min, vec2(4.0, bar.height())),
                         0.0,
-                        theme::YELLOW,
+                        theme::accent(),
                     );
                     let g = theme::elide(
                         ui,
@@ -1407,13 +1469,13 @@ impl App {
                     let key =
                         Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), vec2(16.0, 18.0));
                     let val = Rect::from_min_size(key.right_top(), vec2(g.size().x + 10.0, 18.0));
-                    painter.rect_filled(key, 0.0, theme::YELLOW);
+                    painter.rect_filled(key, 0.0, theme::accent());
                     painter.text(
                         key.center(),
                         Align2::CENTER_CENTER,
                         "#",
                         FontId::monospace(10.5),
-                        theme::ON_ACCENT,
+                        theme::on_accent(),
                     );
                     painter.rect_filled(val, 0.0, Color32::from_rgba_unmultiplied(12, 12, 14, 210));
                     painter.galley(val.center() - g.size() / 2.0, g, Color32::WHITE);
@@ -1423,7 +1485,7 @@ impl App {
                 painter.rect_stroke(
                     rect,
                     0.0,
-                    Stroke::new(4.0_f32, theme::YELLOW),
+                    Stroke::new(4.0_f32, theme::accent()),
                     egui::StrokeKind::Inside,
                 );
                 painter.rect_stroke(
@@ -1434,13 +1496,13 @@ impl App {
                 );
                 let badge =
                     Rect::from_min_size(rect.right_top() + vec2(-26.0, 0.0), vec2(26.0, 22.0));
-                painter.rect_filled(badge, 0.0, theme::YELLOW);
+                painter.rect_filled(badge, 0.0, theme::accent());
                 painter.text(
                     badge.center(),
                     Align2::CENTER_CENTER,
                     "✔",
                     FontId::proportional(13.0),
-                    theme::ON_ACCENT,
+                    theme::on_accent(),
                 );
             } else if self.cursor == Some(idx) {
                 painter.rect_stroke(
@@ -1494,7 +1556,7 @@ impl App {
         ui.painter().rect_filled(
             Rect::from_min_size(card.min, vec2(card.width(), 6.0)),
             0.0,
-            theme::YELLOW,
+            theme::accent(),
         );
         let mut child =
             ui.new_child(egui::UiBuilder::new().max_rect(card.shrink2(vec2(28.0, 26.0))));
@@ -1650,7 +1712,7 @@ impl App {
                 ui.painter(),
                 r.expand(6.0),
                 22.0,
-                Stroke::new(2.0_f32, theme::YELLOW),
+                Stroke::new(2.0_f32, theme::accent()),
             );
         }
         let loading = p.tex.as_ref().is_none_or(|(tid, _)| *tid != id);

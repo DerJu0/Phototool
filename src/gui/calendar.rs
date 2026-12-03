@@ -127,7 +127,7 @@ impl App {
                 &title,
                 FontId::monospace(11.5),
                 if month_active {
-                    theme::YELLOW
+                    theme::accent()
                 } else {
                     v.strong_text_color()
                 },
@@ -193,13 +193,13 @@ impl App {
 
             let (fill, fg) = if in_active {
                 let (bg, _) = theme::selected_colors(&v);
-                (bg, theme::YELLOW)
+                (bg, theme::accent())
             } else if count > 0 {
                 // Intensität logarithmisch: auch Tage mit wenigen Fotos bleiben gut sichtbar
                 let t = ((count as f32).ln_1p() / (max as f32).ln_1p()).clamp(0.0, 1.0);
                 (
-                    theme::YELLOW.gamma_multiply(0.35 + 0.65 * t),
-                    theme::ON_ACCENT,
+                    theme::accent().gamma_multiply(0.35 + 0.65 * t),
+                    theme::on_accent(),
                 )
             } else {
                 (

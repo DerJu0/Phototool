@@ -505,7 +505,7 @@ impl MapView {
             self.rebuild_clusters(cz);
         }
         let s = 2f64.powf(self.zoom - cz);
-        let accent = super::theme::YELLOW;
+        let accent = super::theme::accent();
         let ink = super::theme::INK;
         let hover = resp.hover_pos();
         let mut hovered: Option<usize> = None;

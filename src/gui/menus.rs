@@ -213,7 +213,7 @@ impl App {
         }
         // Gelbes Signalband mit schwarzer Schrift
         egui::Frame::default()
-            .fill(super::theme::YELLOW)
+            .fill(super::theme::accent())
             .stroke(Stroke::new(1.0_f32, super::theme::INK))
             .corner_radius(CornerRadius::ZERO)
             .inner_margin(Margin::symmetric(10, 5))
@@ -232,7 +232,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let (key, _) = ui.allocate_exact_size(egui::vec2(30.0, 24.0), egui::Sense::hover());
                     ui.painter().rect_filled(key, 0.0, super::theme::INK);
-                    ui.painter().text(key.center(), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(14.0), super::theme::YELLOW);
+                    ui.painter().text(key.center(), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(14.0), super::theme::accent());
                     ui.label(
                         RichText::new(format!("{} AUSGEWÄHLT", fmt_count(n as u64)))
                             .monospace()
