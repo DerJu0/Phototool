@@ -188,18 +188,14 @@ fn run() -> Result<()> {
         Cmd::Categories { add } => {
             let mut db = Db::open(&lib.db_path())?;
             if let Some(name) = add {
-                match name.split_once('/') {
+                if name.contains(['/', '›']) {
                     // "Tiere/Katze": Hauptkategorie bei Bedarf anlegen, dann Unterkategorie
-                    Some((parent, sub)) => {
-                        let pid = match db.category_by_name(parent)? {
-                            Some(c) => c.id,
-                            None => db.create_category(parent)?,
-                        };
-                        db.create_subcategory(pid, sub)?;
+                    if db.tag_by_name(&name)?.is_some() {
+                        bail!("Unterkategorie „{name}“ gibt es bereits");
                     }
-                    None => {
-                        db.create_category(&name)?;
-                    }
+                    db.resolve_subcategory(&name)?;
+                } else {
+                    db.create_category(&name)?;
                 }
             }
             let subs = db.tags()?;
@@ -239,7 +235,14 @@ fn run() -> Result<()> {
                 query,
                 ..Default::default()
             })?;
-            let tag = db.get_or_create_tag(&name)?;
+            let tag = if remove {
+                match db.tag_by_name(&name)? {
+                    Some(t) => t.id,
+                    None => bail!("Unterkategorie „{name}“ gibt es nicht"),
+                }
+            } else {
+                db.resolve_subcategory(&name)?.id
+            };
             db.set_tag(&ids, tag, !remove)?;
             if remove {
                 db.prune_unused_tags()?;

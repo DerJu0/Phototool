@@ -1019,36 +1019,15 @@ impl App {
             self.notify_err("Kein Foto ausgewählt");
             return;
         }
-        // „Tiere/Katze“: Haupt- und Unterkategorie bei Bedarf anlegen
-        let tag = if let Some((parent, sub)) = name.split_once('/') {
-            let (parent, sub) = (parent.trim(), sub.trim());
-            let pid = match self.db.category_by_name(parent) {
-                Ok(Some(c)) => Some(c.id),
-                _ => {
-                    let r = self.db.create_category(parent);
-                    self.report(r)
-                }
-            };
-            let Some(pid) = pid else { return };
-            match self.db.tag_by_name(sub) {
-                Ok(Some(t)) if t.parent == Some(pid) => Some(t.id),
-                _ => {
-                    let r = self.db.create_subcategory(pid, sub);
-                    self.report(r)
-                }
-            }
-        } else {
-            let existed = matches!(self.db.tag_by_name(&name), Ok(Some(_)));
-            let r = self.db.get_or_create_tag(&name);
-            let id = self.report(r);
-            if !existed && id.is_some() {
-                self.notify(format!(
-                    "„{name}“ wurde ohne Hauptkategorie angelegt – Rechtsklick in der Seitenleiste → Hauptkategorie"
-                ));
-            }
-            id
-        };
-        let Some(tag) = tag else { return };
+        // Vorhandener Name gewinnt (auch „Katze/n“), sonst „Tiere/Katze“ aufteilen
+        let r = self.db.resolve_subcategory(&name);
+        let Some(res) = self.report(r) else { return };
+        let tag = res.id;
+        if res.created && res.parent.is_none() {
+            self.notify(format!(
+                "„{name}“ wurde ohne Hauptkategorie angelegt – Rechtsklick in der Seitenleiste → Hauptkategorie"
+            ));
+        }
         let r = self.db.set_tag(&targets, tag, true);
         if self.report(r).is_some() {
             self.invalidate(&targets);
@@ -1655,24 +1634,21 @@ impl App {
                     return;
                 }
                 // „Tiere/Katze“ legt eine Unterkategorie an (Hauptkategorie bei Bedarf mit)
-                if let Some((parent, sub)) = name.split_once('/') {
-                    let (parent, sub) = (parent.trim().to_string(), sub.trim().to_string());
-                    let pid = match self.db.category_by_name(&parent) {
-                        Ok(Some(c)) => Some(c.id),
-                        _ => {
-                            let r = self.db.create_category(&parent);
-                            self.report(r)
-                        }
-                    };
-                    if let Some(pid) = pid {
-                        let r = self.db.create_subcategory(pid, &sub);
-                        if self.report(r).is_some() {
-                            self.new_category.clear();
+                if name.contains(['/', '›']) {
+                    if let Ok(Some(t)) = self.db.tag_by_name(&name) {
+                        self.notify_err(format!("Unterkategorie „{}“ gibt es bereits", t.name));
+                        return;
+                    }
+                    let r = self.db.resolve_subcategory(&name);
+                    if let Some(res) = self.report(r) {
+                        self.new_category.clear();
+                        if let Some(pid) = res.parent {
                             self.collapsed.remove(&pid);
-                            self.refresh_categories();
-                            self.refresh_tags();
-                            self.notify(format!("Unterkategorie „{parent} › {sub}“ angelegt"));
                         }
+                        self.refresh_categories();
+                        self.refresh_tags();
+                        let label = self.sub_label(res.id);
+                        self.notify(format!("Unterkategorie „{label}“ angelegt"));
                     }
                     return;
                 }

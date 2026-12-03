@@ -159,6 +159,15 @@ pub struct Tag {
     pub parent: Option<i64>,
 }
 
+/// Ergebnis von [`Db::resolve_subcategory`].
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedSub {
+    pub id: i64,
+    pub parent: Option<i64>,
+    /// Neu angelegt (statt vorhanden)
+    pub created: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct IndexEntry {
     pub id: i64,
@@ -1503,6 +1512,78 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Teilt „Haupt/Unter“ (oder „Haupt › Unter“) auf. Bevorzugt wird der erste
+    /// Schrägstrich, vor dem eine vorhandene Hauptkategorie steht – so bleibt
+    /// „Tiere/Katze/n“ als „Tiere › Katze/n“ erhalten. Sonst zählt der erste.
+    fn split_sub_path(&self, input: &str) -> Result<Option<(String, String)>> {
+        let s = input.replace('›', "/");
+        let mut first = None;
+        for (i, _) in s.match_indices('/') {
+            let (p, sub) = (s[..i].trim(), s[i + 1..].trim());
+            if p.is_empty() || sub.is_empty() {
+                continue;
+            }
+            if self.category_by_name(p)?.is_some() {
+                return Ok(Some((p.to_string(), sub.to_string())));
+            }
+            first.get_or_insert((p.to_string(), sub.to_string()));
+        }
+        Ok(first)
+    }
+
+    /// Wandelt eine Eingabe wie „Katze“ oder „Tiere/Katze“ in eine Unterkategorie um
+    /// und legt fehlende Einträge an. Ein vorhandener Name gewinnt immer – auch wenn
+    /// er selbst einen Schrägstrich enthält („Katze/n“).
+    pub fn resolve_subcategory(&mut self, input: &str) -> Result<ResolvedSub> {
+        let name = input.trim().trim_start_matches('#').trim();
+        if name.is_empty() {
+            bail!("Der Name darf nicht leer sein");
+        }
+        if let Some(t) = self.tag_by_name(name)? {
+            return Ok(ResolvedSub {
+                id: t.id,
+                parent: t.parent,
+                created: false,
+            });
+        }
+        let Some((p, sub)) = self.split_sub_path(name)? else {
+            let id = self.get_or_create_tag(name)?;
+            return Ok(ResolvedSub {
+                id,
+                parent: None,
+                created: true,
+            });
+        };
+        let existing_parent = self.category_by_name(&p)?.map(|c| c.id);
+        if let Some(t) = self.tag_by_name(&sub)? {
+            match (t.parent, existing_parent) {
+                (Some(a), Some(b)) if a == b => {
+                    return Ok(ResolvedSub {
+                        id: t.id,
+                        parent: t.parent,
+                        created: false,
+                    })
+                }
+                (Some(a), _) => {
+                    // Prüfen, bevor eine neue Hauptkategorie angelegt wird
+                    let pn = self.category(a)?.map(|c| c.name).unwrap_or_default();
+                    bail!("„{sub}“ ist bereits Unterkategorie von „{pn}“ – Namen müssen eindeutig sein")
+                }
+                (None, _) => {}
+            }
+        }
+        let pid = match existing_parent {
+            Some(id) => id,
+            None => self.create_category(&p)?,
+        };
+        let id = self.create_subcategory(pid, &sub)?;
+        Ok(ResolvedSub {
+            id,
+            parent: Some(pid),
+            created: true,
+        })
+    }
+
     /// Ordnet eine Unterkategorie einer (anderen) Hauptkategorie zu. Fotos mit der
     /// Unterkategorie erhalten die neue Hauptkategorie automatisch.
     pub fn set_tag_parent(&mut self, tag_id: i64, parent: Option<i64>) -> Result<()> {
@@ -1525,7 +1606,9 @@ impl Db {
     /// Entfernt Tags, die keinem Foto mehr zugeordnet sind. Gibt die Anzahl zurück.
     pub fn prune_unused_tags(&self) -> Result<usize> {
         Ok(self.conn.execute(
-            "DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM photo_tags)",
+            // Unterkategorien mit Hauptkategorie sind Struktur und bleiben auch leer
+            "DELETE FROM tags WHERE parent_id IS NULL \
+             AND id NOT IN (SELECT DISTINCT tag_id FROM photo_tags)",
             [],
         )?)
     }
@@ -1819,6 +1902,30 @@ mod tests {
         assert_eq!(db.create_subcategory(tiere, "vogel").unwrap(), alt);
         let p = db.get_photos(&all[..1]).unwrap().remove(0);
         assert!(p.categories.contains(&tiere), "Hauptkategorie nachgetragen");
+
+        // Namen mit Schrägstrich: vorhandener Name gewinnt, keine neue Hauptkategorie
+        let katzen = db.create_subcategory(tiere, "Katze/n").unwrap();
+        let n_cats = db.categories().unwrap().len();
+        let r = db.resolve_subcategory("Katze/n").unwrap();
+        assert_eq!((r.id, r.created), (katzen, false));
+        assert_eq!(db.resolve_subcategory("tiere/katze/n").unwrap().id, katzen);
+        assert_eq!(
+            db.resolve_subcategory("Tiere › Katze/n").unwrap().id,
+            katzen
+        );
+        // Neuer Name: Schnitt hinter der vorhandenen Hauptkategorie
+        let r = db.resolve_subcategory("Tiere/Maus/Ratte").unwrap();
+        assert_eq!(r.parent, Some(tiere));
+        assert_eq!(db.tag(r.id).unwrap().unwrap().name, "Maus/Ratte");
+        assert_eq!(db.categories().unwrap().len(), n_cats);
+        // Unbekannte Hauptkategorie wird angelegt
+        let r = db.resolve_subcategory("Urlaub/Strand").unwrap();
+        assert!(r.created && r.parent.is_some());
+        // Eindeutigkeit wird geprüft, bevor eine Hauptkategorie entsteht
+        let n_cats = db.categories().unwrap().len();
+        assert!(db.resolve_subcategory("Garten/Katze/n").is_err());
+        assert_eq!(db.categories().unwrap().len(), n_cats);
+        db.delete_category(r.parent.unwrap()).unwrap();
 
         // Hauptkategorie löschen -> Unterkategorien weg, Fotos bleiben
         db.delete_category(tiere).unwrap();

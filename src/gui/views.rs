@@ -1648,9 +1648,12 @@ impl App {
                 .tags
                 .iter()
                 .filter(|t| {
-                    t.name
-                        .to_lowercase()
-                        .contains(typed.rsplit('/').next().unwrap_or(""))
+                    // „Katze/n“ als Ganzes oder der Teil hinter „Tiere/“
+                    let n = t.name.to_lowercase();
+                    n.contains(&typed)
+                        || typed
+                            .split_once('/')
+                            .is_some_and(|(_, rest)| n.contains(rest.trim()))
                 })
                 .collect();
             sugg.sort_by_key(|t| std::cmp::Reverse(t.count));
