@@ -33,6 +33,14 @@ const HOTKEY_HELP: [(&str, &str); 20] = [
     ("F1", "Diese Hilfe"),
 ];
 
+/// Befehle der Zoom-Leiste in der Einzelansicht.
+#[derive(Clone, Copy)]
+enum ZoomCmd {
+    By(f32),
+    Fit,
+    OneToOne,
+}
+
 fn root_label(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
@@ -1980,7 +1988,7 @@ impl App {
                 let pct = (p.zoom / p.one_to_one * 100.0).round();
                 let bar =
                     Rect::from_min_size(avail.right_top() + vec2(-250.0, 8.0), vec2(242.0, 28.0));
-                let mut zoom_cmd: Option<f32> = None;
+                let mut zoom_cmd: Option<ZoomCmd> = None;
                 ui.put(bar, |ui: &mut egui::Ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
@@ -1989,7 +1997,7 @@ impl App {
                             .on_hover_text("Herauszoomen (−)")
                             .clicked()
                         {
-                            zoom_cmd = Some(0.8);
+                            zoom_cmd = Some(ZoomCmd::By(0.8));
                         }
                         let (lr, _) = ui.allocate_exact_size(vec2(58.0, 24.0), Sense::hover());
                         ui.painter().rect_filled(lr, 0.0, theme::INK);
@@ -2005,29 +2013,29 @@ impl App {
                             .on_hover_text("Hineinzoomen (+)")
                             .clicked()
                         {
-                            zoom_cmd = Some(1.25);
+                            zoom_cmd = Some(ZoomCmd::By(1.25));
                         }
                         if ui
                             .add(egui::Button::new("EINPASSEN").min_size(vec2(0.0, 24.0)))
                             .on_hover_text("Ganzes Bild (Esc)")
                             .clicked()
                         {
-                            zoom_cmd = Some(0.0);
+                            zoom_cmd = Some(ZoomCmd::Fit);
                         }
                         if ui
                             .add(egui::Button::new("1:1").min_size(vec2(0.0, 24.0)))
                             .on_hover_text("Originalgröße (Z oder Doppelklick)")
                             .clicked()
                         {
-                            zoom_cmd = Some(-1.0);
+                            zoom_cmd = Some(ZoomCmd::OneToOne);
                         }
                     })
                     .response
                 });
                 match zoom_cmd {
-                    Some(f) if f > 0.0 => p.zoom_by(f, egui::Vec2::ZERO, max_zoom),
-                    Some(f) if f == 0.0 => p.reset_zoom(),
-                    Some(_) => {
+                    Some(ZoomCmd::By(f)) => p.zoom_by(f, egui::Vec2::ZERO, max_zoom),
+                    Some(ZoomCmd::Fit) => p.reset_zoom(),
+                    Some(ZoomCmd::OneToOne) => {
                         let target = if p.one_to_one > 1.05 {
                             p.one_to_one
                         } else {
