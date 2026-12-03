@@ -294,10 +294,11 @@ impl App {
                     .flat_map(|i| self.dups.groups[i].ids.clone())
                     .collect();
                 self.ensure_meta(&ids);
-                let wanted: Vec<i64> = ids
+                let wanted: Vec<(i64, u32)> = ids
                     .iter()
                     .copied()
                     .filter(|id| !self.textures.contains_key(id) && !self.failed.contains(id))
+                    .map(|id| (id, phototool::thumbs::THUMB_SIZE))
                     .collect();
                 self.update_wanted(wanted);
                 for gi in range {

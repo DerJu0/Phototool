@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 /// Kantenlänge der gespeicherten Thumbnails (Pixel).
 pub const THUMB_SIZE: u32 = 256;
+/// Größere Stufe für große Kacheln – wird nur bei Bedarf (beim Ansehen) erzeugt.
+pub const THUMB_LARGE: u32 = 768;
 /// Eingebettete Vorschauen werden ab dieser Kantenlänge verwendet.
 pub const MIN_EMBEDDED: u32 = 160;
 
@@ -37,11 +39,16 @@ impl ThumbCache {
     /// Cache-Datei für eine Fotodatei. Der Schlüssel enthält Pfad, Größe und
     /// Änderungszeit – geänderte Dateien bekommen automatisch neue Thumbnails.
     pub fn cache_path(&self, path: &str, size: u64, mtime: i64) -> PathBuf {
+        self.cache_path_px(path, size, mtime, self.size)
+    }
+
+    /// Cache-Datei für eine bestimmte Stufe (Kantenlänge `px`).
+    pub fn cache_path_px(&self, path: &str, size: u64, mtime: i64, px: u32) -> PathBuf {
         let mut key = Vec::with_capacity(path.len() + 20);
         key.extend_from_slice(path.as_bytes());
         key.extend_from_slice(&size.to_le_bytes());
         key.extend_from_slice(&mtime.to_le_bytes());
-        key.extend_from_slice(&self.size.to_le_bytes());
+        key.extend_from_slice(&px.to_le_bytes());
         let h = format!("{:016x}", xxhash_rust::xxh3::xxh3_64(&key));
         self.dir.join(&h[..2]).join(format!("{h}.jpg"))
     }
@@ -52,15 +59,20 @@ impl ThumbCache {
 
     /// Thumbnail laden; fehlt es im Cache, wird es erzeugt und gespeichert.
     pub fn get(&self, path: &str, size: u64, mtime: i64) -> Result<RgbImage> {
-        let cp = self.cache_path(path, size, mtime);
+        self.get_px(path, size, mtime, self.size)
+    }
+
+    /// Wie [`Self::get`], aber für eine bestimmte Stufe (z. B. [`THUMB_LARGE`]).
+    pub fn get_px(&self, path: &str, size: u64, mtime: i64, px: u32) -> Result<RgbImage> {
+        let cp = self.cache_path_px(path, size, mtime, px);
         if let Ok(data) = std::fs::read(&cp) {
             if let Ok(img) = image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg) {
                 return Ok(img.to_rgb8());
             }
         }
-        let img = generate_thumbnail(Path::new(path), self.size)?;
+        let img = generate_thumbnail(Path::new(path), px)?;
         // Ein Schreibfehler im Cache (z. B. voller Datenträger) soll die Anzeige nicht verhindern.
-        let _ = save_jpeg(&cp, &img, 82);
+        let _ = save_jpeg(&cp, &img, if px > THUMB_SIZE { 85 } else { 82 });
         Ok(img)
     }
 
@@ -254,7 +266,9 @@ fn decode_any(path: &Path, kind: FileKind, target: u32, min_embedded: u32) -> Re
 /// Erzeugt ein Thumbnail (lange Kante ≤ `max`).
 pub fn generate_thumbnail(path: &Path, max: u32) -> Result<RgbImage> {
     let kind = file_kind(path).context("Unbekanntes Dateiformat")?;
-    let img = decode_any(path, kind, max, MIN_EMBEDDED)?;
+    // Große Stufe: kleine EXIF-Vorschauen (meist 160 px) wären zu unscharf
+    let min_embedded = if max > THUMB_SIZE { max } else { MIN_EMBEDDED };
+    let img = decode_any(path, kind, max, min_embedded)?;
     Ok(if img.width() > max || img.height() > max {
         img.thumbnail(max, max).to_rgb8()
     } else {
@@ -305,6 +319,14 @@ mod tests {
         assert_eq!((img.width(), img.height()), (256, 192));
         // Geänderte Datei -> anderer Cache-Schlüssel
         assert!(!cache.exists(&p, 1, 3));
+        // Große Stufe liegt getrennt im Cache
+        let big = cache.get_px(&p, 1, 2, THUMB_LARGE).unwrap();
+        assert_eq!((big.width(), big.height()), (768, 576));
+        assert!(cache.cache_path_px(&p, 1, 2, THUMB_LARGE).exists());
+        assert_ne!(
+            cache.cache_path_px(&p, 1, 2, THUMB_LARGE),
+            cache.cache_path(&p, 1, 2)
+        );
 
         let prev = load_preview(&src, 800).unwrap();
         assert_eq!(prev.width(), 800);

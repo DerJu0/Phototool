@@ -8,6 +8,7 @@ use eframe::egui::{
     Sense, Stroke,
 };
 use phototool::search;
+use phototool::thumbs::{THUMB_LARGE, THUMB_SIZE};
 use phototool::util::{human_bytes, sanitize_filename};
 
 const HOTKEY_HELP: [(&str, &str); 20] = [
@@ -1716,6 +1717,10 @@ impl App {
         self.cols = cols;
         self.cell_px = cell;
         let rows = n.div_ceil(cols);
+        // Benötigte Bildpunkte je Kachel: beim Zuschneiden füllt die kurze Kante
+        // die Kachel, bei 3:2-Fotos braucht die lange Kante also das 1,5-Fache.
+        let need = cell * ui.ctx().pixels_per_point() * if self.crop_tiles { 1.5 } else { 1.0 };
+        let want_large = need > THUMB_SIZE as f32 * 1.15;
 
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(off) = self.pending_scroll.take() {
@@ -1727,11 +1732,21 @@ impl App {
             let prefetch_end = ((range.end + 2) * cols).min(n);
             let ids: Vec<i64> = self.ids[first..prefetch_end].to_vec();
             self.ensure_meta(&ids);
-            let wanted: Vec<i64> = ids
+            let mut wanted: Vec<(i64, u32)> = ids
                 .iter()
                 .copied()
                 .filter(|id| !self.textures.contains_key(id) && !self.failed.contains(id))
+                .map(|id| (id, THUMB_SIZE))
                 .collect();
+            if want_large {
+                // Erst alle kleinen (schnell, meist im Cache), danach die großen
+                wanted.extend(
+                    self.ids[first..visible_end]
+                        .iter()
+                        .filter(|id| !self.hires.contains(id) && !self.failed.contains(id))
+                        .map(|&id| (id, THUMB_LARGE)),
+                );
+            }
             self.update_wanted(wanted);
             for row in range {
                 ui.horizontal(|ui| {

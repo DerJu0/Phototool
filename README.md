@@ -6,7 +6,7 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 
 * **Sofort startklar:** Die Oberfläche öffnet in Sekundenbruchteilen, auch bei riesigen Bibliotheken.
 * **Inkrementeller Scan:** Nur neue oder geänderte Dateien werden gelesen. Ein erneuter Scan dauert dadurch nur so lange wie das Auflisten der Verzeichnisse.
-* **Schnelle Thumbnails:** Eingebettete EXIF-Vorschauen, JPEG-DCT-Skalierung und ein persistenter Thumbnail-Cache.
+* **Schnelle Thumbnails:** Eingebettete EXIF-Vorschauen, JPEG-DCT-Skalierung und ein persistenter Thumbnail-Cache. Bei großen Kacheln (Schieberegler oben rechts) wird automatisch eine schärfere 768-px-Stufe nachgeladen.
 * **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach jeder Zuweisung springt die Auswahl zum nächsten Foto.
 * **Kategorien mit Unterkategorien:** z. B. **Tiere** › Katze, Hund. Wer einem Foto eine Unterkategorie gibt, bekommt die Hauptkategorie automatisch dazu.
 * **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie und Unterkategorie, Dateiname, Pfad und Aufnahmedatum (`01.01.2026`, Monat, Jahr, Zeitraum), kombinierbar und mit Ausschluss (`kamera:sony kategorie:tiere -sub:hund`).
@@ -198,7 +198,7 @@ Mit `--library <ORDNER>` oder der Umgebungsvariable `PHOTOTOOL_LIBRARY` liegen D
 
 | Thema | Empfehlung |
 |---|---|
-| **Speicherort der Bibliothek** | Datenbank und Thumbnail-Cache auf eine **SSD** legen (`--library`). Der Cache braucht etwa 10–20 kB pro Foto, bei 500.000 Fotos also rund 5–10 GB. |
+| **Speicherort der Bibliothek** | Datenbank und Thumbnail-Cache auf eine **SSD** legen (`--library`). Der Cache braucht etwa 10–20 kB pro Foto, bei 500.000 Fotos also rund 5–10 GB. Die schärfere 768-px-Stufe für große Kacheln (~70 kB) entsteht nur für Fotos, die tatsächlich groß angesehen werden. |
 | **Erster Scan** | Lässt sich jederzeit abbrechen und fortsetzen, weil der Fortschritt blockweise gespeichert wird. |
 | **Thumbnails vorab** | `phototool thumbs` über Nacht laufen lassen. Danach ist das Scrollen auch bei langsamen NAS- oder USB-Laufwerken flüssig. |
 | **HDD / NAS** | Bei einer einzelnen HDD bringen weniger Threads (`--threads 2–4`) oft mehr, weil sich die Lesezugriffe dann weniger gegenseitig behindern. |
@@ -260,7 +260,7 @@ assets/            App-Icon (ICO/PNG), erzeugt mit `cargo run --example make_ico
 * **Virtualisiertes Raster:** Gezeichnet werden nur die sichtbaren Zeilen, egal wie viele Fotos gefiltert sind.
 * **Prioritäts-Warteschlange:** Beim Scrollen wird die Lade-Warteschlange in jedem Frame durch die aktuell sichtbaren Fotos ersetzt. Überscrollte Fotos werden nie unnötig dekodiert.
 * **Günstigster Dekodierweg:** Cache → eingebettete EXIF-Vorschau → JPEG mit 1/8-DCT-Skalierung → volle Dekodierung.
-* **GPU-Speicher begrenzt:** Höchstens 2.000 Thumbnail-Texturen bleiben geladen (LRU).
+* **GPU-Speicher begrenzt:** Höchstens 2.000 Thumbnail-Texturen bleiben geladen (LRU), davon höchstens 150 in der großen 768-px-Stufe.
 
 ### Unterstützte Formate
 

@@ -50,6 +50,8 @@ type BgHandle = JoinHandle<Result<(String, Vec<i64>), String>>;
 type TargetKey = (u64, Option<usize>, Option<usize>);
 
 const MAX_TEXTURES: usize = 2000;
+/// Höchstzahl großer Rasterbilder (768 px, je ~2 MB Grafikspeicher inkl. Mipmaps).
+const MAX_HIRES: usize = 150;
 const MAX_META: usize = 50_000;
 /// Bis zu dieser Auswahlgröße zeigt der Info-Bereich Kategorien/Tags je Foto an.
 const INSPECT_LIMIT: usize = 5000;
@@ -270,7 +272,9 @@ struct App {
     meta: HashMap<i64, Photo>,
     textures: HashMap<i64, (egui::TextureHandle, u64)>,
     failed: HashSet<i64>,
-    last_wanted: Vec<i64>,
+    /// Fotos, deren große Rasterstufe geladen (oder versucht) wurde
+    hires: HashSet<i64>,
+    last_wanted: Vec<(i64, u32)>,
     frame_no: u64,
 
     selection: HashSet<i64>,
@@ -401,6 +405,7 @@ impl App {
             textures: HashMap::new(),
             failed: HashSet::new(),
             last_wanted: Vec::new(),
+            hires: HashSet::new(),
             frame_no: 0,
             selection: HashSet::new(),
             cursor: None,
@@ -657,19 +662,20 @@ impl App {
         }
     }
 
-    fn update_wanted(&mut self, wanted: Vec<i64>) {
+    /// Gewünschte Rasterbilder als (Foto, Stufe); Reihenfolge = Priorität.
+    fn update_wanted(&mut self, wanted: Vec<(i64, u32)>) {
         if wanted == self.last_wanted {
             return;
         }
         let jobs = wanted
             .iter()
-            .filter_map(|id| self.meta.get(id))
-            .map(|m| Job {
+            .filter_map(|&(id, px)| self.meta.get(&id).map(|m| (m, px)))
+            .map(|(m, px)| Job {
                 id: m.id,
                 path: m.path.clone(),
                 size: m.size,
                 mtime: m.mtime,
-                kind: JobKind::Thumb,
+                kind: JobKind::Thumb(px),
             })
             .collect();
         self.loader.set_wanted(jobs);
@@ -1268,6 +1274,7 @@ impl App {
             }
             self.meta.clear();
             self.textures.clear();
+            self.hires.clear();
             self.failed.clear();
             self.refresh_all(false);
         }
@@ -1366,9 +1373,24 @@ impl App {
                     }
                 }
                 Ok(img) => {
-                    let tex =
-                        ctx.load_texture(format!("t{}", msg.id), img, egui::TextureOptions::LINEAR);
+                    let large = msg.px > phototool::thumbs::THUMB_SIZE;
+                    // Kleine Stufe nicht über eine schon geladene große legen
+                    if !large && self.hires.contains(&msg.id) && self.textures.contains_key(&msg.id)
+                    {
+                        continue;
+                    }
+                    if large {
+                        self.hires.insert(msg.id);
+                    }
+                    // Mipmaps: auch verkleinert dargestellt scharf statt flimmernd
+                    let opts = egui::TextureOptions::LINEAR
+                        .with_mipmap_mode(Some(egui::TextureFilter::Linear));
+                    let tex = ctx.load_texture(format!("t{}", msg.id), img, opts);
                     self.textures.insert(msg.id, (tex, self.frame_no));
+                }
+                Err(_) if msg.px > phototool::thumbs::THUMB_SIZE => {
+                    // Große Stufe fehlgeschlagen: kleine behalten, nicht erneut versuchen
+                    self.hires.insert(msg.id);
                 }
                 Err(e) if msg.preview => {
                     if let Some(p) = &mut self.preview {
@@ -1392,6 +1414,27 @@ impl App {
                     break;
                 }
                 self.textures.remove(&k);
+                self.hires.remove(&k);
+            }
+        }
+        // Große Bilder zusätzlich begrenzen (Grafikspeicher)
+        let big: Vec<(i64, u64)> = self
+            .hires
+            .iter()
+            .filter_map(|id| self.textures.get(id).map(|(t, u)| (*id, *u, t.size())))
+            .filter(|(_, _, s)| s[0].max(s[1]) > phototool::thumbs::THUMB_SIZE as usize)
+            .map(|(id, u, _)| (id, u))
+            .collect();
+        if big.len() > MAX_HIRES {
+            let mut big = big;
+            big.sort_by_key(|x| x.1);
+            let remove = big.len() - MAX_HIRES * 3 / 4;
+            for (k, used) in big.into_iter().take(remove) {
+                if used + 1 >= self.frame_no {
+                    break;
+                }
+                self.textures.remove(&k);
+                self.hires.remove(&k);
             }
         }
         if self.meta.len() > MAX_META {

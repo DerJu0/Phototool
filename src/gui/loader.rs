@@ -12,7 +12,8 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 
 pub enum JobKind {
-    Thumb,
+    /// Rasterbild der Stufe `px` (THUMB_SIZE oder THUMB_LARGE)
+    Thumb(u32),
     Preview(u32),
 }
 
@@ -24,9 +25,20 @@ pub struct Job {
     pub kind: JobKind,
 }
 
+impl Job {
+    fn px(&self) -> u32 {
+        match self.kind {
+            JobKind::Thumb(px) => px,
+            JobKind::Preview(_) => 0,
+        }
+    }
+}
+
 pub struct Loaded {
     pub id: i64,
     pub preview: bool,
+    /// Stufe des Rasterbilds (0 bei Vorschauen)
+    pub px: u32,
     pub image: Result<egui::ColorImage, String>,
 }
 
@@ -34,7 +46,7 @@ pub struct Loaded {
 struct State {
     thumbs: VecDeque<Job>,
     previews: VecDeque<Job>,
-    inflight: HashSet<i64>,
+    inflight: HashSet<(i64, u32)>,
     shutdown: bool,
 }
 
@@ -73,7 +85,7 @@ impl Loader {
         let mut st = self.shared.state.lock().unwrap();
         let queue: VecDeque<Job> = jobs
             .into_iter()
-            .filter(|j| !st.inflight.contains(&j.id))
+            .filter(|j| !st.inflight.contains(&(j.id, j.px())))
             .collect();
         st.thumbs = queue;
         drop(st);
@@ -120,22 +132,24 @@ fn worker(
                     break p;
                 }
                 if let Some(j) = st.thumbs.pop_front() {
-                    st.inflight.insert(j.id);
+                    st.inflight.insert((j.id, j.px()));
                     break j;
                 }
                 st = shared.cv.wait(st).unwrap();
             }
         };
+        let px = job.px();
         let (preview, result) = match job.kind {
-            JobKind::Thumb => (false, cache.get(&job.path, job.size, job.mtime)),
+            JobKind::Thumb(px) => (false, cache.get_px(&job.path, job.size, job.mtime, px)),
             JobKind::Preview(max) => (true, thumbs::load_preview(Path::new(&job.path), max)),
         };
         if !preview {
-            shared.state.lock().unwrap().inflight.remove(&job.id);
+            shared.state.lock().unwrap().inflight.remove(&(job.id, px));
         }
         let msg = Loaded {
             id: job.id,
             preview,
+            px,
             image: result.map(to_color_image).map_err(|e| format!("{e:#}")),
         };
         if tx.send(msg).is_err() {
