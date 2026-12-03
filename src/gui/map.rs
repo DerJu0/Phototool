@@ -26,7 +26,7 @@ const TILE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 const DEFAULT_TILE_URL: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const USER_AGENT: &str = concat!(
     "Phototool/",
-    env!("CARGO_PKG_VERSION"),
+    env!("APP_VERSION"),
     " (Desktop-Fotoverwaltung)"
 );
 pub const ATTRIBUTION: &str = "© OpenStreetMap-Mitwirkende";

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 #[derive(Parser)]
 #[command(
     name = "phototool",
-    version,
+    version = env!("APP_VERSION"),
     about = "Schnelles Foto-Kategorisierungs-Tool für sehr große Fotoordner",
     long_about = "Ohne Befehl startet die grafische Oberfläche."
 )]

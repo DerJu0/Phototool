@@ -100,15 +100,16 @@ impl App {
                                 .strong()
                                 .color(ui.visuals().strong_text_color()),
                         );
+                        // Kurzform in der Leiste („v1.2.0“), vollständige Version im Tooltip
+                        let full = env!("APP_VERSION");
+                        let short = full.split('+').next().unwrap_or(full);
                         ui.label(
-                            RichText::new(format!(
-                                "// FOTO-ARCHIV  v{}",
-                                env!("CARGO_PKG_VERSION")
-                            ))
-                            .monospace()
-                            .size(9.5)
-                            .color(ui.visuals().weak_text_color()),
-                        );
+                            RichText::new(format!("// FOTO-ARCHIV  v{short}"))
+                                .monospace()
+                                .size(9.5)
+                                .color(ui.visuals().weak_text_color()),
+                        )
+                        .on_hover_text(format!("Phototool {full}"));
                     });
                     ui.add_space(14.0);
                     // Breite der rechten Gruppe stammt aus dem letzten Frame → nichts überlappt
