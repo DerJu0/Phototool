@@ -1,0 +1,50 @@
+[package]
+name = "phototool"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Schnelles Foto-Kategorisierungs-Tool für sehr große Fotoordner (Multi-TB)"
+license = "MIT"
+readme = "README.md"
+keywords = ["photo", "categorize", "exif", "thumbnails", "egui"]
+categories = ["multimedia::images", "gui"]
+
+[lib]
+name = "phototool"
+path = "src/lib.rs"
+
+[[bin]]
+name = "phototool"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.5", features = ["derive", "env"] }
+crossbeam-channel = "0.5"
+directories = "5"
+eframe = "0.31"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif", "bmp"] }
+jpeg-decoder = "0.3"
+jwalk = "0.8"
+kamadak-exif = "0.5"
+rayon = "1.10"
+rfd = "0.15"
+rusqlite = { version = "0.32", features = ["bundled"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Bilddekodierung ist im Debug-Build extrem langsam – Abhängigkeiten auch im
+# Dev-Profil optimieren.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

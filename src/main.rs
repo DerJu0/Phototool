@@ -1,0 +1,292 @@
+mod gui;
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand};
+use phototool::db::Db;
+use phototool::export::{export_category, ExportMode, ExportProgress};
+use phototool::library::Library;
+use phototool::scanner::{self, ScanProgress};
+use phototool::thumbs::ThumbCache;
+use phototool::util::{fmt_count, human_bytes};
+use rayon::prelude::*;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Parser)]
+#[command(
+    name = "phototool",
+    version,
+    about = "Schnelles Foto-Kategorisierungs-Tool für sehr große Fotoordner",
+    long_about = "Ohne Befehl startet die grafische Oberfläche."
+)]
+struct Cli {
+    /// Ordner für Datenbank und Thumbnail-Cache (Standard: %LOCALAPPDATA%\Phototool\data).
+    /// Tipp: auf eine SSD legen.
+    #[arg(long, global = true, env = "PHOTOTOOL_LIBRARY")]
+    library: Option<PathBuf>,
+
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Grafische Oberfläche starten (Standard)
+    Gui,
+    /// Fotoordner zur Bibliothek hinzufügen
+    Add { path: PathBuf },
+    /// Alle Fotoordner (inkrementell) scannen
+    Scan {
+        /// Anzahl paralleler Threads (bei einzelner HDD sind 2–4 oft schneller)
+        #[arg(short, long)]
+        threads: Option<usize>,
+    },
+    /// Alle fehlenden Thumbnails vorab erzeugen (z. B. über Nacht)
+    Thumbs {
+        #[arg(short, long)]
+        threads: Option<usize>,
+    },
+    /// Statistik der Bibliothek anzeigen
+    Stats,
+    /// Kategorien auflisten
+    Categories,
+    /// Kategorie als Ordnerstruktur exportieren: <ZIEL>/<Kategorie>/<Jahr>/
+    Export {
+        /// Name der Kategorie
+        #[arg(short, long)]
+        category: String,
+        /// Zielordner
+        #[arg(short, long)]
+        to: PathBuf,
+        /// Dateien verschieben statt kopieren
+        #[arg(long = "move")]
+        move_files: bool,
+        /// Keine Jahres-Unterordner anlegen
+        #[arg(long)]
+        flat: bool,
+    },
+}
+
+/// Wurde die GUI per Doppelklick gestartet, gehört das Konsolenfenster nur uns –
+/// dann wird es geschlossen. Aus einem Terminal gestartet bleibt es unangetastet.
+#[cfg(windows)]
+fn hide_own_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    unsafe {
+        let mut pids = [0u32; 2];
+        if GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("Fehler: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let lib = Library::resolve(cli.library)?;
+    match cli.cmd.unwrap_or(Cmd::Gui) {
+        Cmd::Gui => {
+            #[cfg(windows)]
+            hide_own_console();
+            gui::run(lib)
+        }
+        Cmd::Add { path } => {
+            if !path.is_dir() {
+                bail!("{} ist kein Ordner", path.display());
+            }
+            let db = Db::open(&lib.db_path())?;
+            db.add_root(&path)?;
+            println!(
+                "Hinzugefügt: {}  – jetzt `phototool scan` ausführen.",
+                path.display()
+            );
+            Ok(())
+        }
+        Cmd::Scan { threads } => cmd_scan(&lib, threads.unwrap_or_else(scanner::default_threads)),
+        Cmd::Thumbs { threads } => {
+            cmd_thumbs(&lib, threads.unwrap_or_else(scanner::default_threads))
+        }
+        Cmd::Stats => {
+            let db = Db::open(&lib.db_path())?;
+            let s = db.stats()?;
+            println!("Bibliothek:       {}", lib.dir.display());
+            println!("Fotos:            {}", fmt_count(s.photos));
+            println!("Datenmenge:       {}", human_bytes(s.bytes));
+            println!("Mit EXIF-Datum:   {}", fmt_count(s.with_exif_date));
+            println!("Unkategorisiert:  {}", fmt_count(s.uncategorized));
+            println!("Ordner:");
+            for r in db.roots()? {
+                println!(
+                    "  {} – {} Fotos, zuletzt gescannt: {}",
+                    r.path,
+                    fmt_count(r.count),
+                    r.last_scan.as_deref().unwrap_or("nie")
+                );
+            }
+            Ok(())
+        }
+        Cmd::Categories => {
+            let db = Db::open(&lib.db_path())?;
+            for c in db.categories()? {
+                let key = c
+                    .hotkey
+                    .map(|k| format!("[{k}]"))
+                    .unwrap_or_else(|| "   ".into());
+                println!("{key} {} ({})", c.name, fmt_count(c.count));
+            }
+            Ok(())
+        }
+        Cmd::Export {
+            category,
+            to,
+            move_files,
+            flat,
+        } => {
+            let mut db = Db::open(&lib.db_path())?;
+            let cat = db
+                .category_by_name(&category)?
+                .with_context(|| format!("Kategorie „{category}“ nicht gefunden"))?;
+            let mode = if move_files {
+                ExportMode::Move
+            } else {
+                ExportMode::Copy
+            };
+            let progress = ExportProgress::default();
+            let s = export_category(&mut db, cat.id, &to, mode, !flat, &progress)?;
+            println!(
+                "{} übertragen, {} übersprungen, {} Fehler",
+                fmt_count(s.transferred),
+                fmt_count(s.skipped),
+                s.errors.len()
+            );
+            for e in s.errors.iter().take(20) {
+                eprintln!("  {e}");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn cmd_scan(lib: &Library, threads: usize) -> Result<()> {
+    let mut db = Db::open(&lib.db_path())?;
+    let roots = db.roots()?;
+    if roots.is_empty() {
+        bail!("Keine Ordner in der Bibliothek – zuerst `phototool add <ORDNER>` ausführen");
+    }
+    let progress = Arc::new(ScanProgress::default());
+    let done = Arc::new(AtomicBool::new(false));
+    let printer = {
+        let (p, done) = (progress.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                let line = match p.phase.load(Ordering::Relaxed) {
+                    scanner::PHASE_WALK => format!(
+                        "Durchsuche … {} Fotos gefunden",
+                        fmt_count(p.found.load(Ordering::Relaxed))
+                    ),
+                    scanner::PHASE_ANALYZE => format!(
+                        "Analysiere {} / {}",
+                        fmt_count(p.processed.load(Ordering::Relaxed)),
+                        fmt_count(p.to_process.load(Ordering::Relaxed))
+                    ),
+                    scanner::PHASE_CLEANUP => "Aktualisiere Index …".into(),
+                    _ => String::new(),
+                };
+                eprint!("\r{line:<70}");
+                let _ = std::io::stderr().flush();
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        })
+    };
+    let started = Instant::now();
+    let mut failed = false;
+    for r in roots {
+        eprintln!("\r{:<70}", format!("Scanne {}", r.path));
+        match scanner::scan_root(&mut db, &r, threads, &progress) {
+            Ok(s) => eprintln!(
+                "\r{:<70}",
+                format!(
+                    "  {} Fotos, {} neu/geändert, {} entfernt, {} Lesefehler",
+                    fmt_count(s.found),
+                    fmt_count(s.new_or_changed),
+                    fmt_count(s.removed),
+                    s.errors
+                )
+            ),
+            Err(e) => {
+                failed = true;
+                eprintln!("\r  Fehler: {e:#}");
+            }
+        }
+    }
+    done.store(true, Ordering::Relaxed);
+    let _ = printer.join();
+    eprintln!(
+        "\rFertig in {:.1} s{:<40}",
+        started.elapsed().as_secs_f32(),
+        ""
+    );
+    if failed {
+        bail!("Mindestens ein Ordner konnte nicht gescannt werden");
+    }
+    Ok(())
+}
+
+fn cmd_thumbs(lib: &Library, threads: usize) -> Result<()> {
+    let db = Db::open(&lib.db_path())?;
+    let cache = ThumbCache::new(lib.thumbs_dir());
+    let files = db.all_files()?;
+    let total = files.len() as u64;
+    let done = AtomicU64::new(0);
+    let created = AtomicU64::new(0);
+    let errors = AtomicU64::new(0);
+    let started = Instant::now();
+    let last_print = std::sync::Mutex::new(Instant::now());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    pool.install(|| {
+        files.par_iter().for_each(|(_, path, size, mtime)| {
+            match cache.ensure(path, *size, *mtime) {
+                Ok(true) => {
+                    created.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    errors.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Ok(mut lp) = last_print.try_lock() {
+                if lp.elapsed() > Duration::from_millis(500) || d == total {
+                    *lp = Instant::now();
+                    let rate = d as f64 / started.elapsed().as_secs_f64().max(0.001);
+                    eprint!(
+                        "\rThumbnails {} / {}  ({:.0}/s)      ",
+                        fmt_count(d),
+                        fmt_count(total),
+                        rate
+                    );
+                    let _ = std::io::stderr().flush();
+                }
+            }
+        });
+    });
+    eprintln!(
+        "\rFertig: {} neu erzeugt, {} bereits vorhanden, {} nicht lesbar ({:.1} s)",
+        fmt_count(created.load(Ordering::Relaxed)),
+        fmt_count(total - created.load(Ordering::Relaxed) - errors.load(Ordering::Relaxed)),
+        fmt_count(errors.load(Ordering::Relaxed)),
+        started.elapsed().as_secs_f32()
+    );
+    Ok(())
+}

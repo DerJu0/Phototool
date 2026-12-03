@@ -1,0 +1,290 @@
+//! Paralleler, inkrementeller Scan eines Fotoordners.
+//!
+//! 1. **Durchsuchen**: `jwalk` liest Verzeichnisse parallel. Dateien, deren Größe
+//!    und Änderungszeit mit dem Index übereinstimmen, werden nicht erneut geöffnet –
+//!    ein erneuter Scan von mehreren TB dauert dadurch nur so lange wie das Auflisten.
+//! 2. **Analysieren**: Neue/geänderte Dateien werden in Blöcken parallel ausgewertet
+//!    (EXIF-Header, Abmessungen) und blockweise in die Datenbank geschrieben.
+//! 3. **Aufräumen**: Nicht mehr vorhandene Dateien werden aus dem Index entfernt –
+//!    aber nur, wenn der Ordner erreichbar ist (abgesteckte Laufwerke bleiben erhalten).
+
+use crate::db::{Db, NewPhoto, Root};
+use crate::exifinfo::{info_from_exif, read_exif_fast};
+use crate::util::{file_kind, format_unix, is_ignored_dir, FileKind};
+use anyhow::{bail, Context, Result};
+use rayon::prelude::*;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+pub const PHASE_IDLE: u8 = 0;
+pub const PHASE_WALK: u8 = 1;
+pub const PHASE_ANALYZE: u8 = 2;
+pub const PHASE_CLEANUP: u8 = 3;
+
+/// Wird im Hintergrund aktualisiert und von GUI/CLI gelesen.
+#[derive(Default)]
+pub struct ScanProgress {
+    pub phase: AtomicU8,
+    pub current_root: Mutex<String>,
+    pub found: AtomicU64,
+    pub to_process: AtomicU64,
+    pub processed: AtomicU64,
+    pub errors: AtomicU64,
+    pub cancel: AtomicBool,
+}
+
+impl ScanProgress {
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ScanStats {
+    pub found: u64,
+    pub new_or_changed: u64,
+    pub removed: u64,
+    pub errors: u64,
+}
+
+/// Anzahl Dateien, die pro Block analysiert und gespeichert werden.
+const BATCH: usize = 1000;
+
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 16)
+}
+
+pub fn scan_root(
+    db: &mut Db,
+    root: &Root,
+    threads: usize,
+    progress: &ScanProgress,
+) -> Result<ScanStats> {
+    let root_path = Path::new(&root.path);
+    if !root_path.is_dir() {
+        bail!(
+            "Ordner nicht erreichbar (Laufwerk getrennt?): {}",
+            root.path
+        );
+    }
+    *progress.current_root.lock().unwrap() = root.path.clone();
+    for c in [&progress.found, &progress.to_process, &progress.processed] {
+        c.store(0, Ordering::Relaxed);
+    }
+    progress.phase.store(PHASE_WALK, Ordering::Relaxed);
+
+    let mut index = db.load_index(root.id)?;
+    let mut stats = ScanStats::default();
+    let mut work: Vec<(String, u64, i64)> = Vec::new();
+
+    let walker = jwalk::WalkDir::new(root_path)
+        .skip_hidden(false)
+        .follow_links(false)
+        .parallelism(jwalk::Parallelism::RayonNewPool(threads))
+        .process_read_dir(|depth, _path, _state, children| {
+            // depth == None: Wurzelordner selbst – nie herausfiltern
+            if depth.is_none() {
+                return;
+            }
+            children.retain(|e| match e {
+                Ok(e) if e.file_type().is_dir() => {
+                    !is_ignored_dir(&e.file_name().to_string_lossy())
+                }
+                _ => true,
+            });
+        });
+
+    for entry in walker {
+        if progress.cancelled() {
+            bail!("Scan abgebrochen");
+        }
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => {
+                stats.errors += 1;
+                continue;
+            }
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if file_kind(&path).is_none() {
+            continue;
+        }
+        let md = match entry.metadata() {
+            Ok(m) => m,
+            Err(_) => {
+                stats.errors += 1;
+                continue;
+            }
+        };
+        let size = md.len();
+        let mtime = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let p = path.to_string_lossy().into_owned();
+        stats.found += 1;
+        progress.found.fetch_add(1, Ordering::Relaxed);
+        match index.remove(&p) {
+            Some(e) if e.size == size && e.mtime == mtime => {}
+            _ => work.push((p, size, mtime)),
+        }
+    }
+
+    // ---- Analysieren
+    progress.phase.store(PHASE_ANALYZE, Ordering::Relaxed);
+    progress
+        .to_process
+        .store(work.len() as u64, Ordering::Relaxed);
+    stats.new_or_changed = work.len() as u64;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .context("Thread-Pool konnte nicht erstellt werden")?;
+    for chunk in work.chunks(BATCH) {
+        if progress.cancelled() {
+            bail!("Scan abgebrochen");
+        }
+        let photos: Vec<NewPhoto> = pool.install(|| {
+            chunk
+                .par_iter()
+                .map(|(p, s, m)| analyze(p, *s, *m))
+                .collect()
+        });
+        db.upsert_photos(root.id, &photos)?;
+        progress
+            .processed
+            .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+    }
+
+    // ---- Aufräumen
+    progress.phase.store(PHASE_CLEANUP, Ordering::Relaxed);
+    // Sicherheitsnetz: Wurde gar nichts gefunden, obwohl der Index Einträge hat,
+    // ist vermutlich ein Netzlaufwerk/USB-Laufwerk weg -> nichts löschen.
+    if !(stats.found == 0 && !index.is_empty()) {
+        let gone: Vec<i64> = index.values().map(|e| e.id).collect();
+        stats.removed = gone.len() as u64;
+        db.delete_photos(&gone)?;
+    }
+    db.set_root_scanned(root.id)?;
+    progress.errors.fetch_add(stats.errors, Ordering::Relaxed);
+    progress.phase.store(PHASE_IDLE, Ordering::Relaxed);
+    Ok(stats)
+}
+
+/// Liest die Metadaten einer einzelnen Datei.
+pub fn analyze(path: &str, size: u64, mtime: i64) -> NewPhoto {
+    let p = Path::new(path);
+    let kind = file_kind(p).unwrap_or(FileKind::Other);
+    let info = read_exif_fast(p, kind)
+        .map(|e| info_from_exif(&e))
+        .unwrap_or_default();
+    let (mut width, mut height) = (info.width, info.height);
+    if (width.is_none() || height.is_none()) && kind == FileKind::Other {
+        if let Ok((w, h)) = image::image_dimensions(p) {
+            width = Some(w);
+            height = Some(h);
+        }
+    }
+    let date_exif = info.taken_at.is_some();
+    NewPhoto {
+        path: path.to_string(),
+        dir: p
+            .parent()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        name: p
+            .file_name()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        size,
+        mtime,
+        date: info.taken_at.unwrap_or_else(|| format_unix(mtime)),
+        date_exif,
+        camera: info.camera,
+        width,
+        height,
+        orientation: info.orientation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Filter;
+    use image::RgbImage;
+
+    #[test]
+    fn incremental_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("2023/urlaub")).unwrap();
+        std::fs::create_dir_all(root.join("@eaDir")).unwrap();
+        let img = RgbImage::new(64, 48);
+        img.save(root.join("a.jpg")).unwrap();
+        img.save(root.join("2023/urlaub/b.JPG")).unwrap();
+        img.save(root.join("2023/c.png")).unwrap();
+        img.save(root.join("@eaDir/thumb.jpg")).unwrap();
+        std::fs::write(root.join("notiz.txt"), "x").unwrap();
+
+        let mut db = Db::open_in_memory().unwrap();
+        let rid = db.add_root(root).unwrap();
+        let r = db
+            .roots()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == rid)
+            .unwrap();
+        let progress = ScanProgress::default();
+
+        let s = scan_root(&mut db, &r, 2, &progress).unwrap();
+        assert_eq!(s.found, 3);
+        assert_eq!(s.new_or_changed, 3);
+        assert_eq!(db.query_ids(&Filter::default()).unwrap().len(), 3);
+        let png = db
+            .query_ids(&Filter {
+                search: "c.png".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let p = &db.get_photos(&png).unwrap()[0];
+        assert_eq!((p.width, p.height), (Some(64), Some(48)));
+
+        // Zweiter Scan: nichts geändert
+        let s = scan_root(&mut db, &r, 2, &progress).unwrap();
+        assert_eq!(s.new_or_changed, 0);
+        assert_eq!(s.removed, 0);
+
+        // Datei löschen -> wird entfernt
+        std::fs::remove_file(root.join("a.jpg")).unwrap();
+        let s = scan_root(&mut db, &r, 2, &progress).unwrap();
+        assert_eq!(s.removed, 1);
+        assert_eq!(db.query_ids(&Filter::default()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn missing_root_is_error() {
+        let mut db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("weg");
+        std::fs::create_dir(&gone).unwrap();
+        let rid = db.add_root(&gone).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let r = db
+            .roots()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == rid)
+            .unwrap();
+        assert!(scan_root(&mut db, &r, 2, &ScanProgress::default()).is_err());
+    }
+}
