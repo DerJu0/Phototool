@@ -108,7 +108,7 @@ fn common(s: &mut Style) {
     s.spacing.interact_size.y = 26.0;
     s.spacing.window_margin = Margin::same(14);
     s.spacing.menu_margin = Margin::same(6);
-    s.spacing.scroll = egui::style::ScrollStyle::thin();
+    s.spacing.scroll = egui::style::ScrollStyle::floating();
     let v = &mut s.visuals;
     // Kantig: keine Rundungen
     v.window_corner_radius = CornerRadius::ZERO;

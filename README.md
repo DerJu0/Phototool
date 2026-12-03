@@ -9,7 +9,8 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Schnelle Thumbnails:** Eingebettete EXIF-Vorschauen, JPEG-DCT-Skalierung und ein persistenter Thumbnail-Cache.
 * **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach jeder Zuweisung springt die Auswahl zum nächsten Foto.
 * **Tags:** Freie Schlagwörter wie „Natur“, „Oma“ oder „Sonnenuntergang“, beliebig viele pro Foto, mit Vorschlägen beim Tippen.
-* **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie, Tag, Dateiname und Pfad, kombinierbar und mit Ausschluss (`kamera:sony #natur -tag:privat`).
+* **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie, Tag, Dateiname, Pfad und Aufnahmedatum (`01.01.2026`, Monat, Jahr, Zeitraum), kombinierbar und mit Ausschluss (`kamera:sony #natur -tag:privat`).
+* **Kalender:** Monatsansicht in der Seitenleiste, Tage mit Fotos sind gelb hinterlegt; ein Klick zeigt die Fotos dieses Tages.
 * **Karte:** zeigt anhand der GPS-Daten, wo wie viele Fotos aufgenommen wurden; ein Klick auf einen Punkt zeigt genau diese Fotos.
 * **Wie im Explorer:** Mehrfachauswahl mit Umschalt/Strg, Rechtsklick-Menü mit Bild-Infos und ein Eigenschaften-Fenster mit allen EXIF-Details.
 * **Auswahl kopieren:** beliebig viele markierte Fotos in einem Rutsch in einen anderen Ordner kopieren oder verschieben.
@@ -52,6 +53,18 @@ Ein **Rechtsklick** auf ein Foto zeigt Dateityp, Größe, Auflösung, Aufnahmeda
 
 Markierte Fotos lassen sich gemeinsam in einen beliebigen Ordner kopieren: in der gelben Auswahlleiste auf **📤 Kopieren …**, per Rechtsklick → **In Ordner kopieren …** oder mit `Strg + Umschalt + C`. Nach der Ordnerwahl zeigt ein Dialog Ziel und Anzahl; optional entstehen Unterordner pro Jahr. Die Originale bleiben unverändert, gleichnamige Dateien im Ziel werden nie überschrieben (stattdessen `name_1.jpg`). **📦 Verschieben …** verschiebt die Dateien stattdessen und nimmt den Zielordner in die Bibliothek auf, damit Kategorien und Tags erhalten bleiben.
 
+### Kalender
+
+In der Seitenleiste zeigt der **Kalender** einen Monat. Tage, an denen Fotos aufgenommen wurden, sind gelb hinterlegt – je mehr Fotos, desto kräftiger; ein schmaler Balken am unteren Rand zeigt die Menge, der Tooltip die genaue Anzahl. Der heutige Tag ist umrahmt.
+
+* **Klick** auf einen Tag zeigt die Fotos dieses Tages (erneuter Klick hebt den Filter auf).
+* **Umschalt + Klick** auf einen zweiten Tag wählt den ganzen Zeitraum dazwischen.
+* **Klick auf den Monatsnamen** zeigt den ganzen Monat.
+* `‹` / `›` blättern monatsweise, `«` / `»` springen zum vorherigen bzw. nächsten Monat **mit** Fotos.
+* Wird in der Suche ein Datum eingegeben, springt der Kalender automatisch zu diesem Monat. Der Datumsfilter erscheint wie jeder Suchbegriff als Chip (`DATUM: 01.01.2026 ✖`) und lässt sich mit Kategorien, Tags, Kamera usw. kombinieren.
+
+Als Datum gilt das EXIF-Aufnahmedatum; fehlt es, das Änderungsdatum der Datei.
+
 ### Karte
 
 Über **🌍 Karte** in der Werkzeugleiste (oder `M`) erscheint eine Weltkarte. Fotos mit GPS-Daten werden je Zoomstufe zu Punkten zusammengefasst; die Zahl zeigt, wie viele Fotos dort entstanden sind. Mausrad oder `+`/`−` zoomen, Ziehen verschiebt, ein Klick auf einen Punkt zeigt genau diese Fotos im Raster (Filter „📍 Kartenausschnitt“). Die Karte berücksichtigt alle übrigen Filter, z. B. nur `#natur` oder nur eine Kategorie.
@@ -72,6 +85,9 @@ Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. L
 | `tag:natur` oder `#natur` | Fotos mit passendem Tag |
 | `name:IMG_12` | Dateiname |
 | `pfad:2023` | Ordnerpfad |
+| `01.01.2026` oder `2026-01-01` | Aufnahmen von genau diesem Tag |
+| `03.2026` / `datum:2026` | ganzer Monat / ganzes Jahr |
+| `01.06.2025..15.06.2025` | Zeitraum (beide Tage eingeschlossen) |
 | `-tag:privat` | Ausschluss |
 
 Mehrere Begriffe müssen alle zutreffen. Englische Präfixe (`camera:`, `lens:`, `category:`, `path:`) funktionieren ebenfalls. Groß- und Kleinschreibung spielt keine Rolle.

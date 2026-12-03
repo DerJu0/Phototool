@@ -9,6 +9,7 @@
 //! Aufteilung: `mod.rs` = Zustand und Logik, `views.rs` = Darstellung,
 //! `theme.rs` = Erscheinungsbild und Widgets, `loader.rs` = Hintergrund-Lader.
 
+mod calendar;
 mod loader;
 mod map;
 mod menus;
@@ -29,7 +30,7 @@ use phototool::search::SearchScope;
 use phototool::thumbs::ThumbCache;
 use phototool::util::fmt_count;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -170,6 +171,8 @@ enum Action {
     SetView(ViewMode),
     ShowArea([f64; 4]),
     ToggleSidebar,
+    /// Datumsfilter setzen (Wert in Such-Syntax, z. B. 01.01.2026) oder entfernen
+    SetDate(Option<String>),
     ClearSelection,
 }
 
@@ -225,6 +228,10 @@ struct App {
     roots: Vec<Root>,
     cameras: Vec<(String, u64)>,
     lenses: Vec<(String, u64)>,
+    /// Fotos je Aufnahmetag (YYYY-MM-DD) – für Kalender und Datumsvorschläge
+    day_counts: BTreeMap<String, u64>,
+    /// Im Kalender angezeigter Monat (Jahr, Monat)
+    cal_month: Option<(i32, u32)>,
     stats: Stats,
 
     // Layout & Einstellungen
@@ -326,6 +333,8 @@ impl App {
             roots: Vec::new(),
             cameras: Vec::new(),
             lenses: Vec::new(),
+            day_counts: BTreeMap::new(),
+            cal_month: None,
             stats: Stats::default(),
             thumb_px,
             cell_px: thumb_px,
@@ -422,9 +431,11 @@ impl App {
                 self.db.stats()?,
                 self.db.facet_values(Facet::Camera)?,
                 self.db.facet_values(Facet::Lens)?,
+                self.db.day_counts()?,
             ))
         })();
-        if let Some((roots, cats, tags, years, stats, cameras, lenses)) = self.report(r) {
+        if let Some((roots, cats, tags, years, stats, cameras, lenses, days)) = self.report(r) {
+            self.day_counts = days.into_iter().collect();
             self.roots = roots;
             self.categories = cats;
             self.tags = tags;
@@ -497,6 +508,12 @@ impl App {
                     SortOrder::Path => "path",
                 };
                 self.save_setting("sort", v);
+            }
+            // Kalender springt zum gesuchten Datum
+            let new_range = date_range_of(&f);
+            if let Some(r) = new_range.filter(|r| Some(*r) != date_range_of(&self.filter)) {
+                let (y, m, _) = r.start;
+                self.cal_month = Some((y, m));
             }
             self.search_text = f.query.clone();
             self.search_dirty = None;
@@ -589,6 +606,18 @@ impl App {
             return Vec::new();
         }
         let mut out: Vec<Suggestion> = Vec::new();
+        let date_word = word.split_once(':').map_or(word, |(_, v)| v);
+        if restrict.is_none_or(|r| r == SearchScope::Date) {
+            if let Some(r) = phototool::search::parse_date_range(date_word, restrict.is_some()) {
+                let count = self.photos_in_range(&r);
+                out.push(Suggestion {
+                    scope: SearchScope::Date,
+                    value: date_word.to_string(),
+                    count,
+                });
+            }
+        }
+        let dates = out.len();
         let mut push = |scope: SearchScope, value: &str, count: u64| {
             if restrict.is_none_or(|r| r == scope) && value.to_lowercase().contains(&partial) {
                 out.push(Suggestion {
@@ -610,7 +639,7 @@ impl App {
         for (l, n) in &self.lenses {
             push(SearchScope::Lens, l, *n);
         }
-        out.sort_by(|a, b| {
+        out[dates..].sort_by(|a, b| {
             let ap = a.value.to_lowercase().starts_with(&partial);
             let bp = b.value.to_lowercase().starts_with(&partial);
             bp.cmp(&ap).then(b.count.cmp(&a.count))
@@ -646,14 +675,50 @@ impl App {
         }
     }
 
+    /// Anzahl Fotos in einem Zeitraum (aus der Tagesstatistik, ohne Datenbankzugriff).
+    fn photos_in_range(&self, r: &phototool::search::DateRange) -> u64 {
+        use phototool::search::ymd_key;
+        self.day_counts
+            .range(ymd_key(r.start)..ymd_key(r.end))
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    /// Ersetzt alle Datumsbegriffe der Suche durch alue (oder entfernt sie).
+    fn set_date_term(&mut self, value: Option<String>) {
+        let mut terms: Vec<phototool::search::Term> =
+            phototool::search::parse(&self.filter.query, self.filter.scope)
+                .into_iter()
+                .filter(|t| t.scope != SearchScope::Date)
+                .collect();
+        if let Some(v) = value {
+            terms.push(phototool::search::Term {
+                scope: SearchScope::Date,
+                value: v,
+                negate: false,
+            });
+        }
+        self.search_text = self.query_from_terms(&terms);
+        self.apply_search();
+    }
+
     /// Entfernt den i-ten Suchbegriff.
     fn remove_search_term(&mut self, index: usize) {
-        let terms = phototool::search::parse(&self.filter.query, self.filter.scope);
+        let terms: Vec<phototool::search::Term> =
+            phototool::search::parse(&self.filter.query, self.filter.scope)
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, t)| t)
+                .collect();
+        self.search_text = self.query_from_terms(&terms);
+        self.apply_search();
+    }
+
+    fn query_from_terms(&self, terms: &[phototool::search::Term]) -> String {
         let rest: Vec<String> = terms
             .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != index)
-            .map(|(_, t)| {
+            .map(|t| {
                 if t.scope == self.filter.scope && !t.negate {
                     if t.value.contains(char::is_whitespace) {
                         format!("\"{}\"", t.value)
@@ -665,8 +730,7 @@ impl App {
                 }
             })
             .collect();
-        self.search_text = rest.join(" ");
-        self.apply_search();
+        rest.join(" ")
     }
 
     // ----------------------------------------------------------- Auswahl
@@ -1474,6 +1538,7 @@ impl App {
                 self.save_setting("sidebar_collapsed", v);
             }
             Action::ClearSelection => self.clear_selection(),
+            Action::SetDate(v) => self.set_date_term(v),
         }
     }
 
@@ -1518,6 +1583,14 @@ impl App {
             } => self.start_export(source, dest, mode, by_year),
         }
     }
+}
+
+/// Aktiver (nicht ausgeschlossener) Datumsbereich der Suche.
+fn date_range_of(f: &Filter) -> Option<phototool::search::DateRange> {
+    phototool::search::parse(&f.query, f.scope)
+        .into_iter()
+        .filter(|t| t.scope == SearchScope::Date && !t.negate)
+        .find_map(|t| phototool::search::parse_date_range(&t.value, true))
 }
 
 /// Öffnet eine Datei mit dem Standardprogramm des Systems.

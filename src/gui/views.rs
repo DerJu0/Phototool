@@ -290,7 +290,7 @@ impl App {
                         .id(id)
                         .frame(false)
                         .hint_text(
-                            "Suchen …  z. B.  kamera:sony  objektiv:50mm  #natur  kategorie:urlaub",
+                            "Suchen …  z. B.  01.01.2026  kamera:sony  #natur  objektiv:50mm",
                         )
                         .desired_width(ui.available_width() - 28.0),
                 );
@@ -625,6 +625,7 @@ impl App {
                         self.side_library(ui, actions);
                         self.side_categories(ui, actions);
                         self.side_tags(ui, actions);
+                        self.side_calendar(ui, actions);
                         self.side_roots(ui, actions);
                         self.side_years(ui, actions);
                         ui.add_space(12.0);
@@ -1804,6 +1805,9 @@ impl App {
                         ("tag:natur  oder  #natur", "Tag"),
                         ("name:IMG_12", "Dateiname"),
                         ("pfad:2023", "Ordnerpfad"),
+                        ("01.01.2026  oder  2026-01-01", "Genauer Tag"),
+                        ("03.2026  ·  datum:2026", "Ganzer Monat bzw. ganzes Jahr"),
+                        ("01.06.2025..15.06.2025", "Zeitraum"),
                         ("-tag:privat", "Ausschließen"),
                     ] {
                         ui.label(RichText::new(k).monospace());

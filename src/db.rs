@@ -261,6 +261,19 @@ const LIKE: &str = " LIKE ? ESCAPE '\\'";
 
 /// SQL-Bedingung für einen Suchbegriff.
 fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
+    if t.scope == SearchScope::Date {
+        sql.push_str(if t.negate { " AND NOT " } else { " AND " });
+        // Bereichsabfrage auf der indizierten Datumsspalte
+        match search::parse_date_range(&t.value, true) {
+            Some(r) => {
+                sql.push_str("(p.date >= ? AND p.date < ?)");
+                args.push(Value::Text(search::ymd_key(r.start)));
+                args.push(Value::Text(search::ymd_key(r.end)));
+            }
+            None => sql.push_str("(0 = 1)"),
+        }
+        return;
+    }
     let pat = Value::Text(format!("%{}%", escape_like(&t.value)));
     let cat = format!(
         "EXISTS (SELECT 1 FROM photo_categories pc JOIN categories c ON c.id = pc.category_id \
@@ -277,6 +290,7 @@ fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
         SearchScope::Path => (format!("p.path{LIKE}"), 1),
         SearchScope::Category => (cat, 1),
         SearchScope::Tag => (tag, 1),
+        SearchScope::Date => unreachable!(),
         SearchScope::All => (
             format!(
                 "(p.path{LIKE} OR COALESCE(p.camera, ''){LIKE} OR COALESCE(p.lens, ''){LIKE} \
@@ -703,6 +717,15 @@ impl Db {
             let y: String = r.get(0)?;
             Ok((y.parse::<i32>().unwrap_or(0), r.get::<_, i64>(1)? as u64))
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Anzahl Fotos je Aufnahmetag (YYYY-MM-DD), aufsteigend – für den Kalender.
+    pub fn day_counts(&self) -> Result<Vec<(String, u64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT substr(date, 1, 10) AS d, COUNT(*) FROM photos GROUP BY d ORDER BY d",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1226,6 +1249,30 @@ mod tests {
             })
             .unwrap();
         assert_eq!(db.get_photos(&ids).unwrap()[0].gps, Some((52.52, 13.405)));
+    }
+
+    #[test]
+    fn date_search() {
+        let (db, _) = setup(); // 2020-01-01, 2021-06-01, 2021-07-01
+        assert_eq!(q(&db, "01.06.2021"), 1);
+        assert_eq!(q(&db, "2021-07-01"), 1);
+        assert_eq!(q(&db, "02.06.2021"), 0);
+        assert_eq!(q(&db, "06.2021"), 1);
+        assert_eq!(q(&db, "datum:2021"), 2);
+        assert_eq!(q(&db, "01.01.2020..30.06.2021"), 2);
+        assert_eq!(q(&db, "-datum:2021"), 1);
+        assert_eq!(q(&db, "datum:quatsch"), 0);
+        // Bloße Jahreszahl bleibt Textsuche (könnte Teil eines Ordnernamens sein)
+        assert_eq!(q(&db, "2021"), 0);
+        let days = db.day_counts().unwrap();
+        assert_eq!(
+            days,
+            vec![
+                ("2020-01-01".into(), 1),
+                ("2021-06-01".into(), 1),
+                ("2021-07-01".into(), 1)
+            ]
+        );
     }
 
     #[test]
