@@ -324,8 +324,8 @@ struct App {
 
     // Eingaben
     new_category: String,
-    /// Zugeklappte Hauptkategorien in der Seitenleiste
-    collapsed: HashSet<i64>,
+    /// Aufgeklappte Hauptkategorien in der Seitenleiste (nach dem Start alle zu)
+    expanded: HashSet<i64>,
     /// Offenes Eingabefeld „neue Unterkategorie“: (Hauptkategorie, Text)
     new_sub: Option<(i64, String)>,
     focus_new_sub: bool,
@@ -441,7 +441,7 @@ impl App {
             show_help: false,
             theme,
             new_category: String::new(),
-            collapsed: HashSet::new(),
+            expanded: HashSet::new(),
             new_sub: None,
             focus_new_sub: false,
             tag_input: String::new(),
@@ -1689,7 +1689,7 @@ impl App {
                     if let Some(res) = self.report(r) {
                         self.new_category.clear();
                         if let Some(pid) = res.parent {
-                            self.collapsed.remove(&pid);
+                            self.expanded.insert(pid);
                         }
                         self.refresh_categories();
                         self.refresh_tags();
@@ -1706,7 +1706,7 @@ impl App {
                 }
             }
             Action::StartNewSub(pid) => {
-                self.collapsed.remove(&pid);
+                self.expanded.insert(pid);
                 self.new_sub = Some((pid, String::new()));
                 self.focus_new_sub = true;
             }

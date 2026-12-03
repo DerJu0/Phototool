@@ -849,7 +849,12 @@ impl App {
                 }
             }
             let children: Vec<&Tag> = subs.iter().filter(|t| t.parent == Some(c.id)).collect();
-            let expanded = !self.collapsed.contains(&c.id);
+            // Standard: zugeklappt. Offen, wenn aufgeklappt oder eine Unterkategorie gefiltert ist.
+            let filtered_child = self
+                .filter
+                .tag
+                .is_some_and(|t| children.iter().any(|ch| ch.id == t));
+            let expanded = self.expanded.contains(&c.id) || filtered_child;
             let selected = self.filter.category == CategoryFilter::Category(c.id);
             let mut toggle_expand = false;
             let resp = ui
@@ -901,10 +906,10 @@ impl App {
                 })
                 .inner;
             if toggle_expand {
-                if expanded {
-                    self.collapsed.insert(c.id);
+                if self.expanded.contains(&c.id) {
+                    self.expanded.remove(&c.id);
                 } else {
-                    self.collapsed.remove(&c.id);
+                    self.expanded.insert(c.id);
                 }
             }
             if resp.clicked() {
