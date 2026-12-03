@@ -46,7 +46,11 @@ CREATE TABLE IF NOT EXISTS photos (
     rating       INTEGER NOT NULL DEFAULT 0,
     label        INTEGER NOT NULL DEFAULT 0,
     phash        INTEGER,
-    fhash        INTEGER
+    fhash        INTEGER,
+    -- Manuell gesetzter Ort (gespeicherter Ort, optional) und ob die GPS-Position
+    -- von Hand stammt – dann überschreibt ein neuer Scan sie nicht.
+    place_id     INTEGER REFERENCES places(id) ON DELETE SET NULL,
+    gps_manual   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_photos_size ON photos(size);
 CREATE INDEX IF NOT EXISTS idx_photos_date ON photos(date);
@@ -74,6 +78,12 @@ CREATE TABLE IF NOT EXISTS photo_tags (
     PRIMARY KEY (photo_id, tag_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_pt_tag ON photo_tags(tag_id, photo_id);
+CREATE TABLE IF NOT EXISTS places (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    lat  REAL NOT NULL,
+    lon  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -136,8 +146,143 @@ pub struct Photo {
     pub rating: u8,
     /// Farbmarke 0 = keine, 1–5 siehe [LABELS]
     pub label: u8,
+    /// Gespeicherter Ort (manuell zugewiesen)
+    pub place: Option<i64>,
+    /// GPS-Position wurde von Hand gesetzt (nicht aus EXIF)
+    pub gps_manual: bool,
     pub categories: Vec<i64>,
     pub tags: Vec<i64>,
+}
+
+/// Bildformat nach Drehung laut EXIF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Shape {
+    Landscape,
+    Portrait,
+    Square,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 3] = [Shape::Landscape, Shape::Portrait, Shape::Square];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Shape::Landscape => "Querformat",
+            Shape::Portrait => "Hochformat",
+            Shape::Square => "Quadratisch",
+        }
+    }
+
+    /// Wert für die Suche (`format:quer`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Shape::Landscape => "quer",
+            Shape::Portrait => "hoch",
+            Shape::Square => "quadrat",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim().to_lowercase();
+        if s.is_empty() {
+            return None;
+        }
+        [
+            (Shape::Landscape, ["quer", "querformat", "landscape", "q"]),
+            (
+                Shape::Portrait,
+                ["hoch", "hochformat", "hochkant", "portrait"],
+            ),
+            (Shape::Square, ["quadrat", "quadratisch", "square", "1:1"]),
+        ]
+        .into_iter()
+        .find(|(_, names)| {
+            names
+                .iter()
+                .any(|n| *n == s || (s.len() >= 3 && n.starts_with(&s)))
+        })
+        .map(|(sh, _)| sh)
+    }
+
+    /// Format aus Pixelmaßen und EXIF-Ausrichtung (5–8 = um 90° gedreht).
+    /// Bis 3 % Unterschied gilt als quadratisch.
+    pub fn of(width: Option<u32>, height: Option<u32>, orientation: u8) -> Option<Self> {
+        let (w, h) = (width? as u64, height? as u64);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let (w, h) = if (5..=8).contains(&orientation) {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        Some(if w * 100 > h * 103 {
+            Shape::Landscape
+        } else if h * 100 > w * 103 {
+            Shape::Portrait
+        } else {
+            Shape::Square
+        })
+    }
+}
+
+/// SQL-Ausdrücke für Breite/Höhe nach EXIF-Drehung.
+const EFF_W: &str = "(CASE WHEN p.orientation BETWEEN 5 AND 8 THEN p.height ELSE p.width END)";
+const EFF_H: &str = "(CASE WHEN p.orientation BETWEEN 5 AND 8 THEN p.width ELSE p.height END)";
+
+fn shape_sql(s: Shape) -> String {
+    match s {
+        Shape::Landscape => format!("({EFF_W} * 100 > {EFF_H} * 103)"),
+        Shape::Portrait => format!("({EFF_H} * 100 > {EFF_W} * 103)"),
+        Shape::Square => format!(
+            "(p.width > 0 AND p.height > 0 AND NOT ({EFF_W} * 100 > {EFF_H} * 103) \
+             AND NOT ({EFF_H} * 100 > {EFF_W} * 103))"
+        ),
+    }
+}
+
+/// Gespeicherter Ort, z. B. „Nürburgring“.
+#[derive(Debug, Clone)]
+pub struct Place {
+    pub id: i64,
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub count: u64,
+}
+
+/// Liest Koordinaten wie „50.3356, 6.9475“ (Kopie aus Google Maps/OSM),
+/// „50,3356 6,9475“, „50.3356; 6.9475“ oder „50.3356° N, 6.9475° O“.
+pub fn parse_coords(s: &str) -> Option<(f64, f64)> {
+    let up = s.trim().to_uppercase().replace('°', " ");
+    let south = up.contains('S');
+    let west = up.contains('W');
+    let t = up.replace(['N', 'S', 'E', 'O', 'W'], " ");
+    let parts: Vec<String> = if t.contains(';') {
+        t.split(';').map(|x| x.trim().replace(',', ".")).collect()
+    } else if t.contains('.') {
+        // Dezimalpunkt → Komma/Leerzeichen trennen die beiden Zahlen
+        t.split([',', ' '])
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+            .collect()
+    } else {
+        // Nur Leerzeichen trennen, Komma ist Dezimaltrenner
+        t.split_whitespace().map(|x| x.replace(',', ".")).collect()
+    };
+    if parts.len() != 2 {
+        return None;
+    }
+    let mut lat: f64 = parts[0].parse().ok()?;
+    let mut lon: f64 = parts[1].parse().ok()?;
+    if south {
+        lat = -lat.abs();
+    }
+    if west {
+        lon = -lon.abs();
+    }
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
 }
 
 #[derive(Debug, Clone)]
@@ -393,6 +538,14 @@ fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
         }
         return;
     }
+    if t.scope == SearchScope::Format {
+        sql.push_str(if t.negate { " AND NOT " } else { " AND " });
+        match Shape::parse(&t.value) {
+            Some(s) => sql.push_str(&shape_sql(s)),
+            None => sql.push_str("(0 = 1)"),
+        }
+        return;
+    }
     if t.scope == SearchScope::Date {
         sql.push_str(if t.negate { " AND NOT " } else { " AND " });
         // Bereichsabfrage auf der indizierten Datumsspalte
@@ -415,7 +568,10 @@ fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
         "EXISTS (SELECT 1 FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id \
          WHERE pt.photo_id = p.id AND t.name{LIKE})"
     );
+    let place =
+        format!("EXISTS (SELECT 1 FROM places pl WHERE pl.id = p.place_id AND pl.name{LIKE})");
     let (cond, n) = match t.scope {
+        SearchScope::Place => (place, 1),
         SearchScope::Name => (format!("p.name{LIKE}"), 1),
         SearchScope::Camera => (format!("COALESCE(p.camera, ''){LIKE}"), 1),
         SearchScope::Lens => (format!("COALESCE(p.lens, ''){LIKE}"), 1),
@@ -423,13 +579,15 @@ fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
         // Haupt- und Unterkategorien
         SearchScope::Category => (format!("({cat} OR {tag})"), 2),
         SearchScope::Tag => (tag, 1),
-        SearchScope::Date | SearchScope::Rating | SearchScope::Label => unreachable!(),
+        SearchScope::Date | SearchScope::Rating | SearchScope::Label | SearchScope::Format => {
+            unreachable!()
+        }
         SearchScope::All => (
             format!(
                 "(p.path{LIKE} OR COALESCE(p.camera, ''){LIKE} OR COALESCE(p.lens, ''){LIKE} \
-                 OR {cat} OR {tag})"
+                 OR {cat} OR {tag} OR {place})"
             ),
-            5,
+            6,
         ),
     };
     sql.push_str(if t.negate { " AND NOT " } else { " AND " });
@@ -507,10 +665,26 @@ impl Db {
                 "ALTER TABLE tags ADD COLUMN parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;",
             )?;
         }
+        if !cols.iter().any(|c| c == "place_id") {
+            self.conn.execute_batch(
+                "ALTER TABLE photos ADD COLUMN place_id INTEGER REFERENCES places(id) ON DELETE SET NULL;
+                 ALTER TABLE photos ADD COLUMN gps_manual INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        self.conn
+            .execute_batch("CREATE INDEX IF NOT EXISTS idx_photos_place ON photos(place_id);")?;
         if !cols.iter().any(|c| c == "meta_version") {
             self.conn.execute_batch(
                 "ALTER TABLE photos ADD COLUMN meta_version INTEGER NOT NULL DEFAULT 0;",
             )?;
+        }
+        // Einmalig: Fotos ohne Maße beim nächsten Scan neu auswerten – der Scanner
+        // liest jetzt auch den JPEG-Kopf (für die Quer-/Hochformat-Erkennung).
+        if self.setting("migr_dims").is_none() {
+            self.conn.execute_batch(
+                "UPDATE photos SET meta_version = 0 WHERE width IS NULL OR height IS NULL;",
+            )?;
+            self.set_setting("migr_dims", "1")?;
         }
         Ok(())
     }
@@ -633,7 +807,9 @@ impl Db {
                     width = excluded.width, height = excluded.height,
                     orientation = excluded.orientation, lens = excluded.lens,
                     meta_version = excluded.meta_version,
-                    gps_lat = excluded.gps_lat, gps_lon = excluded.gps_lon,
+                    -- Von Hand gesetzte Orte bleiben beim erneuten Scan erhalten
+                    gps_lat = CASE WHEN photos.gps_manual = 1 THEN photos.gps_lat ELSE excluded.gps_lat END,
+                    gps_lon = CASE WHEN photos.gps_manual = 1 THEN photos.gps_lon ELSE excluded.gps_lon END,
                     phash = NULL, fhash = NULL",
             )?;
             for p in photos {
@@ -723,6 +899,180 @@ impl Db {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    // -------------------------------------------------------------- Format
+
+    /// Anzahl der Fotos je Format (Quer, Hoch, Quadratisch) in der ganzen Bibliothek.
+    pub fn shape_counts(&self) -> Result<[u64; 3]> {
+        let mut out = [0u64; 3];
+        for (i, s) in Shape::ALL.into_iter().enumerate() {
+            out[i] = self.conn.query_row(
+                &format!("SELECT COUNT(*) FROM photos p WHERE {}", shape_sql(s)),
+                [],
+                |r| r.get::<_, i64>(0),
+            )? as u64;
+        }
+        Ok(out)
+    }
+
+    // ---------------------------------------------------------------- Orte
+
+    pub fn places(&self) -> Result<Vec<Place>> {
+        let mut st = self.conn.prepare(
+            "SELECT pl.id, pl.name, pl.lat, pl.lon,
+                    (SELECT COUNT(*) FROM photos p WHERE p.place_id = pl.id)
+             FROM places pl ORDER BY pl.name COLLATE NOCASE",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(Place {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                lat: r.get(2)?,
+                lon: r.get(3)?,
+                count: r.get::<_, i64>(4)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn place_by_name(&self, name: &str) -> Result<Option<Place>> {
+        let want = name.trim().to_lowercase();
+        Ok(self
+            .places()?
+            .into_iter()
+            .find(|p| p.name.to_lowercase() == want))
+    }
+
+    /// Schreibt (frisch gelesene) EXIF-Positionen zurück, z. B. nach dem Entfernen
+    /// eines manuellen Orts.
+    pub fn restore_gps(&mut self, rows: &[(i64, Option<(f64, f64)>)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "UPDATE photos SET gps_lat = ?1, gps_lon = ?2 WHERE id = ?3 AND gps_manual = 0",
+            )?;
+            for (id, g) in rows {
+                st.execute(params![g.map(|x| x.0), g.map(|x| x.1), id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn create_place(&self, name: &str, lat: f64, lon: f64) -> Result<i64> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("Der Ortsname darf nicht leer sein");
+        }
+        if self.place_by_name(name)?.is_some() {
+            bail!("Den Ort „{name}“ gibt es bereits");
+        }
+        self.conn.execute(
+            "INSERT INTO places(name, lat, lon) VALUES (?1, ?2, ?3)",
+            params![name, lat, lon],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_place(&self, id: i64, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("Der Ortsname darf nicht leer sein");
+        }
+        if self.place_by_name(name)?.is_some_and(|p| p.id != id) {
+            bail!("Den Ort „{name}“ gibt es bereits");
+        }
+        self.conn.execute(
+            "UPDATE places SET name = ?1 WHERE id = ?2",
+            params![name, id],
+        )?;
+        Ok(())
+    }
+
+    /// Verschiebt einen Ort; alle Fotos dieses Orts wandern mit.
+    pub fn move_place(&mut self, id: i64, lat: f64, lon: f64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE places SET lat = ?1, lon = ?2 WHERE id = ?3",
+            params![lat, lon, id],
+        )?;
+        tx.execute(
+            "UPDATE photos SET gps_lat = ?1, gps_lon = ?2 WHERE place_id = ?3",
+            params![lat, lon, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Löscht einen Ort. Die Fotos behalten ihre (manuelle) Position.
+    pub fn delete_place(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM places WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Weist Fotos einen gespeicherten Ort zu (Position = Position des Orts).
+    pub fn assign_place(&mut self, photo_ids: &[i64], place: i64) -> Result<()> {
+        let (lat, lon): (f64, f64) =
+            self.conn
+                .query_row("SELECT lat, lon FROM places WHERE id = ?1", [place], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        self.update_location(photo_ids, Some(place), Some((lat, lon)))
+    }
+
+    /// Setzt eine manuelle Position ohne gespeicherten Ort.
+    pub fn set_location(&mut self, photo_ids: &[i64], lat: f64, lon: f64) -> Result<()> {
+        self.update_location(photo_ids, None, Some((lat, lon)))
+    }
+
+    /// Entfernt manuelle Orte. Die EXIF-Position wird beim nächsten Scan wieder gelesen.
+    pub fn clear_location(&mut self, photo_ids: &[i64]) -> Result<()> {
+        self.update_location(photo_ids, None, None)
+    }
+
+    fn update_location(
+        &mut self,
+        photo_ids: &[i64],
+        place: Option<i64>,
+        pos: Option<(f64, f64)>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for chunk in photo_ids.chunks(CHUNK) {
+            let ph = placeholders(chunk.len());
+            match pos {
+                Some((lat, lon)) => {
+                    let mut args: Vec<Value> = vec![
+                        place.map_or(Value::Null, Value::Integer),
+                        Value::Real(lat),
+                        Value::Real(lon),
+                    ];
+                    args.extend(chunk.iter().map(|&i| Value::Integer(i)));
+                    tx.execute(
+                        &format!(
+                            "UPDATE photos SET place_id = ?, gps_lat = ?, gps_lon = ?, gps_manual = 1
+                             WHERE id IN ({ph})"
+                        ),
+                        params_from_iter(args.iter()),
+                    )?;
+                }
+                None => {
+                    // Nur manuell gesetzte Positionen entfernen; meta_version = 0 sorgt
+                    // dafür, dass der nächste Scan die EXIF-Position neu einliest.
+                    tx.execute(
+                        &format!(
+                            "UPDATE photos SET place_id = NULL, gps_lat = NULL, gps_lon = NULL,
+                                    gps_manual = 0, meta_version = 0
+                             WHERE gps_manual = 1 AND id IN ({ph})"
+                        ),
+                        params_from_iter(chunk.iter()),
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Baut "<select> WHERE …" für einen Filter.
     fn where_clause(select: &str, f: &Filter) -> (String, Vec<Value>) {
         let mut sql = format!("{select} WHERE 1=1");
@@ -774,7 +1124,8 @@ impl Db {
             let ph = placeholders(chunk.len());
             let mut st = self.conn.prepare(&format!(
                 "SELECT id, root_id, path, dir, name, size, mtime, date, date_exif, camera,
-                        width, height, orientation, lens, gps_lat, gps_lon, rating, label
+                        width, height, orientation, lens, gps_lat, gps_lon, rating, label,
+                        place_id, gps_manual
                  FROM photos WHERE id IN ({ph})"
             ))?;
             let rows = st.query_map(params_from_iter(chunk.iter()), |r| {
@@ -799,6 +1150,8 @@ impl Db {
                     },
                     rating: r.get(16)?,
                     label: r.get(17)?,
+                    place: r.get(18)?,
+                    gps_manual: r.get(19)?,
                     categories: Vec::new(),
                     tags: Vec::new(),
                 })
@@ -1866,6 +2219,102 @@ mod tests {
         assert_eq!(s.label_counts[1], 1);
         assert_eq!(s.extensions[0].0, "jpg");
         assert_eq!(s.months[5] + s.months[6] + s.months[0], 3);
+    }
+
+    #[test]
+    fn shapes() {
+        assert_eq!(Shape::of(Some(6000), Some(4000), 1), Some(Shape::Landscape));
+        // Hochkant fotografiert: Sensor quer, EXIF dreht um 90°
+        assert_eq!(Shape::of(Some(6000), Some(4000), 6), Some(Shape::Portrait));
+        assert_eq!(Shape::of(Some(3000), Some(4000), 1), Some(Shape::Portrait));
+        assert_eq!(Shape::of(Some(1000), Some(1020), 1), Some(Shape::Square));
+        assert_eq!(Shape::of(None, Some(10), 1), None);
+        assert_eq!(Shape::parse("Hochkant"), Some(Shape::Portrait));
+        assert_eq!(Shape::parse("quer"), Some(Shape::Landscape));
+        assert_eq!(Shape::parse("xyz"), None);
+
+        let mut db = Db::open_in_memory().unwrap();
+        let root = db.add_root(Path::new("/f")).unwrap();
+        let mut a = photo("/f/quer.jpg", "2020-01-01 10:00:00", "X", None);
+        (a.width, a.height) = (Some(6000), Some(4000));
+        let mut b = photo("/f/hoch.jpg", "2020-01-01 10:00:00", "X", None);
+        (b.width, b.height, b.orientation) = (Some(6000), Some(4000), 8);
+        let c = photo("/f/quadrat.jpg", "2020-01-01 10:00:00", "X", None); // 10×10
+        let mut d = photo("/f/unbekannt.jpg", "2020-01-01 10:00:00", "X", None);
+        (d.width, d.height) = (None, None);
+        db.upsert_photos(root, &[a, b, c, d]).unwrap();
+        assert_eq!(db.shape_counts().unwrap(), [1, 1, 1]);
+        assert_eq!(q(&db, "format:quer"), 1);
+        assert_eq!(q(&db, "format:hochformat"), 1);
+        assert_eq!(q(&db, "format:quadrat"), 1);
+        assert_eq!(q(&db, "-format:quer"), 2); // ohne Maße zählt nirgends mit
+    }
+
+    #[test]
+    fn coords() {
+        assert_eq!(parse_coords("50.3356, 6.9475"), Some((50.3356, 6.9475)));
+        assert_eq!(parse_coords("50,3356 6,9475"), Some((50.3356, 6.9475)));
+        assert_eq!(parse_coords("50.3356; 6.9475"), Some((50.3356, 6.9475)));
+        assert_eq!(parse_coords("33.86° S, 151.21° E"), Some((-33.86, 151.21)));
+        assert_eq!(parse_coords("40.7 N 74.0 W"), Some((40.7, -74.0)));
+        assert_eq!(parse_coords("95, 10"), None);
+        assert_eq!(parse_coords("Nürburgring"), None);
+    }
+
+    #[test]
+    fn places_and_manual_location() {
+        let (mut db, root) = setup();
+        let all = db.query_ids(&Filter::default()).unwrap();
+        let ring = db.create_place("Nürburgring", 50.3356, 6.9475).unwrap();
+        assert!(db.create_place("nürburgring", 1.0, 1.0).is_err());
+        db.assign_place(&all[..2], ring).unwrap();
+        assert_eq!(db.places().unwrap()[0].count, 2);
+        assert_eq!(q(&db, "ort:nürburg"), 2);
+        assert_eq!(q(&db, "nürburg"), 2); // auch in „Alles“
+        let p = db.get_photos(&all[..1]).unwrap().remove(0);
+        assert_eq!(
+            (p.place, p.gps, p.gps_manual),
+            (Some(ring), Some((50.3356, 6.9475)), true)
+        );
+        assert_eq!(db.geo_points(&Filter::default()).unwrap().len(), 2);
+
+        // Erneuter Scan überschreibt die manuelle Position nicht
+        let mut again = photo("/fotos/a.jpg", "2020-01-01 10:00:00", "Canon EOS R6", None);
+        again.gps = Some((1.0, 2.0));
+        db.upsert_photos(root, &[again]).unwrap();
+        let a = db
+            .query_ids(&Filter {
+                query: "name:a.jpg".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(db.get_photos(&a).unwrap()[0].gps, Some((50.3356, 6.9475)));
+
+        // Ort verschieben: Fotos wandern mit
+        db.move_place(ring, 50.0, 7.0).unwrap();
+        assert_eq!(db.get_photos(&a).unwrap()[0].gps, Some((50.0, 7.0)));
+
+        // Freie Koordinaten ohne Ort
+        db.set_location(&all[2..], 48.1, 11.5).unwrap();
+        let c = db.get_photos(&all[2..]).unwrap().remove(0);
+        assert_eq!((c.place, c.gps), (None, Some((48.1, 11.5))));
+
+        // Entfernen: Position weg, nächster Scan liest EXIF neu
+        db.clear_location(&all).unwrap();
+        assert!(db.geo_points(&Filter::default()).unwrap().is_empty());
+        assert!(db
+            .load_index(root)
+            .unwrap()
+            .values()
+            .all(|e| e.meta_version == 0));
+        db.restore_gps(&[(all[0], Some((1.0, 2.0)))]).unwrap();
+        assert_eq!(db.geo_points(&Filter::default()).unwrap().len(), 1);
+
+        // Ort löschen: Zuordnung weg, Fotos bleiben
+        db.assign_place(&all[..1], ring).unwrap();
+        db.delete_place(ring).unwrap();
+        let p = db.get_photos(&all[..1]).unwrap().remove(0);
+        assert_eq!((p.place, p.gps_manual), (None, true));
     }
 
     #[test]

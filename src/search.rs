@@ -25,10 +25,14 @@ pub enum SearchScope {
     Rating,
     /// Farbmarke (`farbe:rot`)
     Label,
+    /// Bildformat (`format:quer`, `format:hoch`, `format:quadrat`)
+    Format,
+    /// Gespeicherter Ort (`ort:nürburgring`)
+    Place,
 }
 
 impl SearchScope {
-    pub const ALL: [SearchScope; 10] = [
+    pub const ALL: [SearchScope; 12] = [
         SearchScope::All,
         SearchScope::Name,
         SearchScope::Camera,
@@ -39,6 +43,8 @@ impl SearchScope {
         SearchScope::Date,
         SearchScope::Rating,
         SearchScope::Label,
+        SearchScope::Format,
+        SearchScope::Place,
     ];
 
     pub fn label(self) -> &'static str {
@@ -53,6 +59,8 @@ impl SearchScope {
             SearchScope::Date => "Datum",
             SearchScope::Rating => "Sterne",
             SearchScope::Label => "Farbe",
+            SearchScope::Format => "Format",
+            SearchScope::Place => "Ort",
         }
     }
 
@@ -69,6 +77,8 @@ impl SearchScope {
             SearchScope::Date => "datum",
             SearchScope::Rating => "sterne",
             SearchScope::Label => "farbe",
+            SearchScope::Format => "format",
+            SearchScope::Place => "ort",
         }
     }
 
@@ -84,6 +94,8 @@ impl SearchScope {
             "datum" | "date" | "am" | "zeitraum" => SearchScope::Date,
             "sterne" | "stern" | "stars" | "rating" | "bewertung" => SearchScope::Rating,
             "farbe" | "color" | "label" | "farbmarke" => SearchScope::Label,
+            "format" | "ausrichtung" | "orientation" | "seitenformat" => SearchScope::Format,
+            "ort" | "orte" | "place" | "location" | "standort" => SearchScope::Place,
             _ => return None,
         })
     }

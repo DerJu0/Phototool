@@ -278,6 +278,14 @@ pub fn apply_changes(
     Ok(stats)
 }
 
+fn jpeg_dimensions(p: &Path) -> Option<(u32, u32)> {
+    let f = std::fs::File::open(p).ok()?;
+    let mut dec = jpeg_decoder::Decoder::new(std::io::BufReader::with_capacity(64 * 1024, f));
+    dec.read_info().ok()?;
+    let info = dec.info()?;
+    Some((info.width as u32, info.height as u32))
+}
+
 /// Liest die Metadaten einer einzelnen Datei.
 pub fn analyze(path: &str, size: u64, mtime: i64) -> NewPhoto {
     let p = Path::new(path);
@@ -286,8 +294,14 @@ pub fn analyze(path: &str, size: u64, mtime: i64) -> NewPhoto {
         .map(|e| info_from_exif(&e))
         .unwrap_or_default();
     let (mut width, mut height) = (info.width, info.height);
-    if (width.is_none() || height.is_none()) && kind == FileKind::Other {
-        if let Ok((w, h)) = image::image_dimensions(p) {
+    if width.is_none() || height.is_none() {
+        let dims = match kind {
+            FileKind::Other => image::image_dimensions(p).ok(),
+            // Nur der JPEG-Kopf wird gelesen (wenige Kilobyte) – für Quer/Hoch-Erkennung
+            FileKind::Jpeg => jpeg_dimensions(p),
+            FileKind::Raw => None,
+        };
+        if let Some((w, h)) = dims {
             width = Some(w);
             height = Some(h);
         }

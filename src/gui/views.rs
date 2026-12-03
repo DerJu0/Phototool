@@ -791,6 +791,8 @@ impl App {
                         self.side_library(ui, actions);
                         self.side_categories(ui, actions);
                         self.side_rating(ui, actions);
+                        self.side_format(ui, actions);
+                        self.side_places(ui, actions);
                         self.side_calendar(ui, actions);
                         self.side_roots(ui, actions);
                         self.side_years(ui, actions);
@@ -1452,6 +1454,8 @@ impl App {
                     ui.label(RichText::new("]").size(18.0).color(v.weak_text_color()));
                 });
                 ui.add_space(4.0);
+                let shape = phototool::db::Shape::of(m.width, m.height, m.orientation);
+                let loc = m.gps.map(|g| self.location_text(m, g));
                 egui::Grid::new("details")
                     .num_columns(2)
                     .spacing([10.0, 5.0])
@@ -1481,11 +1485,12 @@ impl App {
                                     .replace('.', ","),
                             );
                         }
+                        if let Some(s) = shape {
+                            row(ui, "Format", s.label().to_string());
+                        }
                         row(ui, "Größe", human_bytes(m.size));
                         row(ui, "Ordner", m.dir.clone());
-                        if let Some((lat, lon)) = m.gps {
-                            row(ui, "Standort", format!("{lat:.5}, {lon:.5}"));
-                        }
+                        row(ui, "Standort", loc.unwrap_or_else(|| "–".into()));
                     });
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -1503,6 +1508,11 @@ impl App {
                     {
                         actions.push(Action::ShowOnMap(m.id));
                     }
+                    ui.menu_button("📍 Ort", |ui| {
+                        self.place_menu(ui, std::slice::from_ref(m), 1, actions);
+                    })
+                    .response
+                    .on_hover_text("Ort zuweisen oder Standort von Hand setzen");
                     if ui
                         .button("ℹ Eigenschaften")
                         .on_hover_text("Alt + Enter")
@@ -2531,6 +2541,8 @@ impl App {
                         ("01.06.2025..15.06.2025", "Zeitraum"),
                         ("sterne:4  ·  sterne:=5", "Mindestens 4 / genau 5 Sterne"),
                         ("farbe:rot", "Farbmarke"),
+                        ("format:hoch  ·  quer  ·  quadrat", "Hoch-/Querformat"),
+                        ("ort:nürburgring", "Gespeicherter Ort"),
                         ("-sub:privat", "Ausschließen"),
                     ] {
                         ui.label(RichText::new(k).monospace());

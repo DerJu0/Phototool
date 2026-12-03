@@ -15,6 +15,7 @@ mod dups;
 mod loader;
 mod map;
 mod menus;
+mod places;
 mod props;
 mod stats;
 mod theme;
@@ -232,7 +233,7 @@ enum Action {
     SetDate(Option<String>),
     /// Einzelansicht: zwischen „Einpassen“ und 100 % wechseln
     ToggleZoom,
-    /// Einzelansicht: zwischen     /// Suchbegriff eines Bereichs setzen/entfernen (z. B. Sterne, Farbe)
+    /// Suchbegriff eines Bereichs setzen/entfernen (z. B. Sterne, Farbe)
     SetScopeTerm(SearchScope, Option<String>),
     SetRating(u8),
     SetLabel(u8),
@@ -243,6 +244,16 @@ enum Action {
     TagPhotos(Vec<i64>, String),
     OpenStats,
     ClearSelection,
+    /// Ort-Dialog: (bearbeiteter Ort), vorbelegte Koordinaten, Auswahl zuweisen
+    OpenPlaceDialog(Option<(i64, String, f64, f64)>, Option<(f64, f64)>, bool),
+    AssignPlace(i64),
+    /// Ausgewählte Fotos an diese Position setzen (ohne gespeicherten Ort)
+    SetLocation(f64, f64),
+    ClearLocation,
+    DeletePlace(i64),
+    ShowPlace(i64),
+    /// Nur einen Hinweis anzeigen
+    Hint(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -307,6 +318,10 @@ struct App {
     /// Im Kalender angezeigter Monat (Jahr, Monat)
     cal_month: Option<(i32, u32)>,
     stats: Stats,
+    /// Gespeicherte Orte
+    places: Vec<phototool::db::Place>,
+    /// Fotos je Format: Quer, Hoch, Quadratisch
+    shape_counts: [u64; 3],
 
     // Layout & Einstellungen
     thumb_px: f32,
@@ -345,6 +360,7 @@ struct App {
     /// Allgemeine Hintergrundaufgabe (z. B. Papierkorb): Beschriftung + Ergebnis
     bg_job: Option<(String, BgHandle)>,
     confirm: Option<Confirm>,
+    place_dialog: Option<places::PlaceDialog>,
     toasts: Vec<Toast>,
     /// Hinweis-Einblendungen: 0 = alle, 1 = nur Fehler, 2 = aus
     toast_mode: u8,
@@ -376,12 +392,12 @@ impl App {
             .and_then(|s| s.parse().ok())
             .unwrap_or(180.0);
         let show_inspector = setting("inspector").map(|s| s == "1").unwrap_or(true);
-        // Standard: aus – nach dem Zuordnen bleibt das aktuelle Foto ausgewählt.
-        // Gespeichert unter neuem Schlüssel, damit der alte Standard („an“) nicht nachwirkt.
         let toast_mode: u8 = setting("toasts")
             .and_then(|s| s.parse().ok())
             .filter(|m| *m <= 2)
             .unwrap_or(0);
+        // Standard: aus – nach dem Zuordnen bleibt das aktuelle Foto ausgewählt.
+        // Gespeichert unter neuem Schlüssel, damit der alte Standard („an“) nicht nachwirkt.
         let auto_advance = setting("auto_advance_v2").is_some_and(|s| s == "1");
         let watch_enabled = setting("watch").map(|s| s == "1").unwrap_or(true);
         let crop_tiles = setting("crop").map(|s| s == "1").unwrap_or(true);
@@ -465,6 +481,9 @@ impl App {
             stats_window: None,
             bg_job: None,
             confirm: None,
+            place_dialog: None,
+            places: Vec::new(),
+            shape_counts: [0; 3],
             toasts: Vec::new(),
             toast_mode,
             status: String::new(),
@@ -575,6 +594,7 @@ impl App {
             self.cameras = cameras;
             self.lenses = lenses;
         }
+        self.refresh_places();
     }
 
     fn refresh_categories(&mut self) {
@@ -1911,6 +1931,38 @@ impl App {
                 self.save_setting("sidebar_collapsed", v);
             }
             Action::ClearSelection => self.clear_selection(),
+            Action::OpenPlaceDialog(edit, pos, assign) => {
+                let assign = assign && !self.targets().is_empty();
+                self.place_dialog = Some(places::PlaceDialog::new(edit, pos, assign));
+            }
+            Action::AssignPlace(id) => self.assign_place(id),
+            Action::SetLocation(lat, lon) => self.set_location(lat, lon),
+            Action::ClearLocation => self.clear_location(),
+            Action::DeletePlace(id) => {
+                let name = self
+                    .places
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                let r = self.db.delete_place(id);
+                if self.report(r).is_some() {
+                    self.meta.clear();
+                    self.refresh_places();
+                    self.notify(format!(
+                        "Ort „{name}“ gelöscht – die Fotos behalten ihre Position"
+                    ));
+                }
+            }
+            Action::ShowPlace(id) => {
+                if let Some(p) = self.places.iter().find(|p| p.id == id) {
+                    let (lat, lon) = (p.lat, p.lon);
+                    self.preview = None;
+                    self.view = ViewMode::Map;
+                    self.map.focus(lat, lon);
+                }
+            }
+            Action::Hint(text) => self.notify(text),
             Action::SetScopeTerm(s, v) => self.set_scope_term(s, v),
             Action::SetRating(r) => {
                 let targets = self.targets();
@@ -2222,8 +2274,24 @@ impl eframe::App for App {
                             self.map.set_points(points);
                         }
                     }
-                    if let Some(map::MapEvent::ShowArea(b)) = self.map.show(ui) {
-                        actions.push(Action::ShowArea(b));
+                    let pins: Vec<map::PlacePin> = self
+                        .places
+                        .iter()
+                        .map(|p| (p.id, p.name.clone(), p.lat, p.lon))
+                        .collect();
+                    let selected = self.targets().len();
+                    match self.map.show(ui, &pins, selected) {
+                        Some(map::MapEvent::ShowArea(b)) => actions.push(Action::ShowArea(b)),
+                        Some(map::MapEvent::LocateHere(lat, lon)) => {
+                            actions.push(Action::SetLocation(lat, lon))
+                        }
+                        Some(map::MapEvent::NewPlaceHere(lat, lon)) => actions.push(
+                            Action::OpenPlaceDialog(None, Some((lat, lon)), selected > 0),
+                        ),
+                        Some(map::MapEvent::AssignPlace(id)) => {
+                            actions.push(Action::AssignPlace(id))
+                        }
+                        None => {}
                     }
                 } else if self.ids.is_empty() {
                     self.empty_state(ui, &mut actions);
@@ -2237,6 +2305,7 @@ impl eframe::App for App {
             self.run_action(a);
         }
         self.dialogs(ctx);
+        self.place_dialog(ctx);
         self.props_window(ctx);
         self.stats_window(ctx);
         self.help_window(ctx);

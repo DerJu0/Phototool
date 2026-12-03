@@ -199,7 +199,16 @@ struct Cluster {
 pub enum MapEvent {
     /// Fotos in diesem Gebiet anzeigen: [min. Breite, min. Länge, max. Breite, max. Länge]
     ShowArea([f64; 4]),
+    /// Ausgewählte Fotos an diese Stelle setzen
+    LocateHere(f64, f64),
+    /// Neuen Ort an dieser Stelle anlegen
+    NewPlaceHere(f64, f64),
+    /// Ausgewählte Fotos einem vorhandenen Ort zuweisen
+    AssignPlace(i64),
 }
+
+/// Gespeicherter Ort für die Anzeige: (id, Name, Breite, Länge).
+pub type PlacePin = (i64, String, f64, f64);
 
 pub struct MapView {
     center: (f64, f64),
@@ -213,6 +222,8 @@ pub struct MapView {
     clusters_valid: bool,
     highlight: Option<(f64, f64)>,
     needs_fit: bool,
+    /// Position des letzten Rechtsklicks (für das Kontextmenü)
+    ctx_pos: Option<(f64, f64)>,
 }
 
 fn abbreviate(n: usize) -> String {
@@ -238,6 +249,7 @@ impl MapView {
             clusters_valid: false,
             highlight: None,
             needs_fit: true,
+            ctx_pos: None,
         }
     }
 
@@ -413,7 +425,14 @@ impl MapView {
         false
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<MapEvent> {
+    /// `places`: gespeicherte Orte als Stecknadeln; `selected`: Anzahl ausgewählter
+    /// Fotos (für das Rechtsklick-Menü „hierher verorten“).
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        places: &[PlacePin],
+        selected: usize,
+    ) -> Option<MapEvent> {
         self.frame += 1;
         self.receive_tiles(ui.ctx());
         let rect = ui.available_rect_before_wrap();
@@ -539,6 +558,39 @@ impl MapView {
                 if is_hover { accent } else { ink },
             );
         }
+        // ---- Gespeicherte Orte: Stecknadel + Name
+        let mut hovered_place: Option<usize> = None;
+        for (i, (_, name, lat, lon)) in places.iter().enumerate() {
+            let (px, py) = world_px(*lat, *lon, self.zoom);
+            let p = pos2(
+                rect.left() + (px - left) as f32,
+                rect.top() + (py - top) as f32,
+            );
+            if !rect.expand(60.0).contains(p) {
+                continue;
+            }
+            if hover.is_some_and(|h| h.distance(p + vec2(0.0, -12.0)) < 12.0) {
+                hovered_place = Some(i);
+            }
+            painter.add(egui::Shape::convex_polygon(
+                vec![p, p + vec2(-6.0, -11.0), p + vec2(6.0, -11.0)],
+                ink,
+                Stroke::NONE,
+            ));
+            painter.circle_filled(p + vec2(0.0, -14.0), 7.5, ink);
+            painter.circle_filled(p + vec2(0.0, -14.0), 3.5, Color32::WHITE);
+            if self.zoom >= 5.0 {
+                let g = painter.layout_no_wrap(
+                    name.clone(),
+                    FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+                let lr = Rect::from_min_size(p + vec2(10.0, -24.0), g.size() + vec2(10.0, 4.0));
+                painter.rect_filled(lr, 0.0, ink);
+                painter.galley(lr.min + vec2(5.0, 2.0), g, Color32::WHITE);
+            }
+        }
+
         if let Some((lat, lon)) = self.highlight {
             let (hx, hy) = world_px(lat, lon, self.zoom);
             let p = pos2(
@@ -558,7 +610,7 @@ impl MapView {
         // ---- Überlagerungen: Info, Zoom-Knöpfe, Quellenangabe
         let mut event = None;
         let info = if self.points.is_empty() {
-            "Keine Fotos mit GPS-Daten in der aktuellen Auswahl".to_string()
+            "Keine Fotos mit Standort – Rechtsklick zum Verorten".to_string()
         } else {
             format!(
                 "📍 {} Fotos mit Standort",
@@ -617,7 +669,70 @@ impl MapView {
         painter.rect_filled(ar, 3.0, Color32::from_white_alpha(200));
         painter.galley(ar.min + vec2(4.0, 2.0), g, Color32::from_gray(40));
 
+        // ---- Rechtsklick: Fotos verorten / Ort anlegen
+        if resp.secondary_clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                self.ctx_pos = Some(lat_lon(
+                    left + (p.x - rect.left()) as f64,
+                    top + (p.y - rect.top()) as f64,
+                    self.zoom,
+                ));
+            }
+        }
+        let ctx_place = hovered_place.map(|i| places[i].clone());
+        resp.context_menu(|ui| {
+            let Some((lat, lon)) = self.ctx_pos else {
+                return;
+            };
+            ui.label(
+                egui::RichText::new(super::places::coord_label((lat, lon)))
+                    .weak()
+                    .size(11.5),
+            );
+            ui.separator();
+            if selected > 0 {
+                if let Some((id, name, _, _)) = &ctx_place {
+                    if ui
+                        .button(format!("📍  {selected} ausgewählte(s) Foto(s) → {name}"))
+                        .clicked()
+                    {
+                        event = Some(MapEvent::AssignPlace(*id));
+                        ui.close_menu();
+                    }
+                }
+                if ui
+                    .button(format!("📍  {selected} ausgewählte(s) Foto(s) hierher"))
+                    .on_hover_text("Standort von Hand setzen (ohne gespeicherten Ort)")
+                    .clicked()
+                {
+                    event = Some(MapEvent::LocateHere(lat, lon));
+                    ui.close_menu();
+                }
+            } else {
+                ui.label(
+                    egui::RichText::new("Tipp: Erst Fotos auswählen, dann hier verorten.")
+                        .weak()
+                        .size(11.5),
+                );
+            }
+            if ui.button("➕  Neuen Ort hier anlegen …").clicked() {
+                event = Some(MapEvent::NewPlaceHere(lat, lon));
+                ui.close_menu();
+            }
+            if ui.button("📋  Koordinaten kopieren").clicked() {
+                ui.ctx().copy_text(format!("{lat:.6}, {lon:.6}"));
+                ui.close_menu();
+            }
+        });
+
         // ---- Hover/Klick auf Cluster
+        if let Some(i) = hovered_place.filter(|_| hovered.is_none()) {
+            let (_, name, lat, lon) = &places[i];
+            resp.clone().on_hover_text_at_pointer(format!(
+                "📍 {name}\n{}",
+                super::places::coord_label((*lat, *lon))
+            ));
+        }
         if let Some(i) = hovered {
             let c = &self.clusters[i];
             let text = format!(

@@ -73,8 +73,12 @@ impl App {
                         if let Some(l) = &m.lens {
                             row("Objektiv", l.clone());
                         }
-                        if let Some((lat, lon)) = m.gps {
-                            row("Standort", format!("{lat:.4}, {lon:.4}"));
+                        if let Some(s) = phototool::db::Shape::of(m.width, m.height, m.orientation)
+                        {
+                            row("Format", s.label().to_string());
+                        }
+                        if let Some(g) = m.gps {
+                            row("Standort", self.location_text(m, g));
                         }
                         row("Ordner", m.dir.clone());
                     });
@@ -163,6 +167,11 @@ impl App {
                 picked.push(Action::FocusTagInput);
                 ui.close_menu();
             }
+        });
+        self.deferred.append(&mut picked);
+        let mut picked = Vec::new();
+        ui.menu_button("📍  Ort", |ui| {
+            self.place_menu(ui, &metas, n, &mut picked);
         });
         self.deferred.append(&mut picked);
         ui.menu_button("☆  Bewertung", |ui| {
@@ -341,6 +350,9 @@ impl App {
                         }
                         ui.separator();
                         self.category_tree(ui, &[], 0, false, actions);
+                    });
+                    ui.menu_button("📍 Ort", |ui| {
+                        self.place_menu(ui, &[], 0, actions);
                     });
                     if ui
                         .button("⇆ Vergleichen")

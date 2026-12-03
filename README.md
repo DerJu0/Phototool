@@ -16,6 +16,8 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Statistiken:** Kennzahlen und Diagramme zur Bibliothek (⚙ → Statistiken).
 * **Kalender:** Monatsansicht in der Seitenleiste, Tage mit Fotos sind gelb hinterlegt; ein Klick zeigt die Fotos dieses Tages.
 * **Karte:** zeigt anhand der GPS-Daten, wo wie viele Fotos aufgenommen wurden; ein Klick auf einen Punkt zeigt genau diese Fotos.
+* **Orte von Hand:** Fotos ohne GPS-Daten per Rechtsklick auf die Karte verorten, Koordinaten eingeben oder gespeicherte Orte wie „Nürburgring“ anlegen und zuweisen.
+* **Quer- und Hochformat:** wird automatisch erkannt (inkl. EXIF-Drehung); Filter in der Seitenleiste und Suche `format:hoch`.
 * **Wie im Explorer:** Mehrfachauswahl mit Umschalt/Strg, Rechtsklick-Menü mit Bild-Infos und ein Eigenschaften-Fenster mit allen EXIF-Details.
 * **Auswahl kopieren:** beliebig viele markierte Fotos in einem Rutsch in einen anderen Ordner kopieren oder verschieben.
 * **Industrie-Design:** kantige Flächen in Papiergrau und Tintenschwarz, Mono-Beschriftungen, Eckmarkierungen; frei wählbare Akzentfarbe (Standard: Signalgelb, unter ⚙ zehn Vorgaben oder jede beliebige Farbe – die Schrift auf der Akzentfläche passt sich automatisch an); helles und dunkles Design, einklappbare Seitenleiste (☰), Info-Bereich mit Bild, EXIF-Daten und Kategorien, Filter als entfernbare Chips.
@@ -112,9 +114,23 @@ Als Datum gilt das EXIF-Aufnahmedatum; fehlt es, das Änderungsdatum der Datei.
 * Mit der Umgebungsvariable `PHOTOTOOL_TILE_URL` (z. B. `https://example.org/{z}/{x}/{y}.png`) lässt sich ein anderer Kachelserver verwenden.
 * GPS-Daten werden beim Scan gelesen. Bibliotheken aus einer früheren Version werden beim nächsten Scan automatisch ergänzt; die Statusleiste weist darauf hin.
 
+### Orte von Hand festlegen
+
+Fotos ohne GPS-Daten (oder mit falschen) lassen sich selbst verorten:
+
+* **Auf der Karte:** Fotos auswählen, Karte öffnen, **Rechtsklick** auf die Stelle → „Ausgewählte Fotos hierher“. Dort lässt sich auch „Neuen Ort hier anlegen …“ wählen.
+* **Gespeicherte Orte:** In der Seitenleiste unter **ORTE** → „➕ Neuer Ort …“ mit Namen und Koordinaten anlegen (z. B. `50.3356, 6.9475` – in Google Maps per Rechtsklick kopierbar). Ein Klick auf einen Ort filtert seine Fotos, ein Rechtsklick weist ihm die Auswahl zu, zeigt ihn auf der Karte oder bearbeitet ihn. Wird ein Ort verschoben, wandern seine Fotos mit.
+* **Rechtsklick auf Fotos** (oder Auswahlleiste / Info-Bereich) → **📍 Ort**: gespeicherten Ort zuweisen, Koordinaten eingeben oder „Manuellen Ort entfernen“ (dann gilt wieder die Position aus den EXIF-Daten).
+* Manuell gesetzte Positionen werden von einem erneuten Scan **nicht** überschrieben. Auf der Karte erscheinen gespeicherte Orte als Stecknadeln mit Namen.
+* Suche: `ort:nürburgring`; Orte werden auch bei der Suche ohne Präfix gefunden.
+
+### Quer- und Hochformat
+
+Das Format wird automatisch aus den Bildmaßen bestimmt – die EXIF-Drehung wird berücksichtigt, ein hochkant gehaltenes Kamerafoto zählt also als Hochformat. Bis 3 % Unterschied gilt ein Bild als quadratisch. In der Seitenleiste unter **FORMAT** (mit Anzahl) oder per Suche `format:quer`, `format:hoch`, `format:quadrat`. Fotos ohne gespeicherte Maße aus älteren Versionen werden beim nächsten Scan einmalig nachgelesen (nur der Dateikopf).
+
 ### Suche
 
-Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. Links daneben lässt sich der Standardbereich festlegen (Alles, Name, Kamera, Objektiv, Kategorie, Unterkategorie, Pfad, Datum, Sterne, Farbe). Beim Tippen erscheinen Vorschläge aus vorhandenen Kameras, Objektiven und Kategorien (`↑`/`↓` und `Tab`/`Enter`).
+Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. Links daneben lässt sich der Standardbereich festlegen (Alles, Name, Kamera, Objektiv, Kategorie, Unterkategorie, Pfad, Datum, Sterne, Farbe, Format, Ort). Beim Tippen erscheinen Vorschläge aus vorhandenen Kameras, Objektiven und Kategorien (`↑`/`↓` und `Tab`/`Enter`).
 
 | Eingabe | Findet |
 |---|---|
@@ -128,6 +144,8 @@ Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. L
 | `01.01.2026` oder `2026-01-01` | Aufnahmen von genau diesem Tag |
 | `03.2026` / `datum:2026` | ganzer Monat / ganzes Jahr |
 | `01.06.2025..15.06.2025` | Zeitraum (beide Tage eingeschlossen) |
+| `format:hoch` / `quer` / `quadrat` | Hoch-, Querformat oder quadratisch |
+| `ort:nürburgring` | gespeicherter Ort |
 | `-sub:privat` | Ausschluss |
 
 Mehrere Begriffe müssen alle zutreffen. Englische Präfixe (`camera:`, `lens:`, `category:`, `path:`) funktionieren ebenfalls. Groß- und Kleinschreibung spielt keine Rolle.
@@ -182,6 +200,10 @@ phototool categories              # Kategorien auflisten
 phototool categories --add Urlaub # Kategorie anlegen
 phototool categories --add "Tiere/Katze"         # Unterkategorie anlegen (Hauptkategorie bei Bedarf mit)
 phototool tags                    # Unterkategorien auflisten
+phototool places --add "Nürburgring" --coords "50.3356, 6.9475"   # Ort anlegen
+phototool locate "Nürburgring" "pfad:Rennen"     # Treffern einen Ort geben
+phototool locate "48.137, 11.575" "name:IMG_12"  # … oder direkt Koordinaten
+phototool locate x "pfad:Rennen" --clear         # manuellen Ort entfernen
 phototool search "kamera:sony #natur"            # Fotos suchen
 phototool tag Katze "pfad:Haustiere"            # allen Treffern eine Unterkategorie geben
 phototool tag Katze "pfad:Stadt" --remove        # wieder entfernen

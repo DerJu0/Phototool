@@ -69,6 +69,25 @@ enum Cmd {
         #[arg(long)]
         remove: bool,
     },
+    /// Gespeicherte Orte auflisten (oder mit --add anlegen)
+    Places {
+        /// Neuen Ort anlegen, z. B. --add "Nürburgring" --coords "50.3356, 6.9475"
+        #[arg(long, requires = "coords")]
+        add: Option<String>,
+        /// Koordinaten "Breite, Länge"
+        #[arg(long)]
+        coords: Option<String>,
+    },
+    /// Allen Suchtreffern einen Ort geben, z. B.: phototool locate Nürburgring "pfad:Rennen"
+    Locate {
+        /// Name eines gespeicherten Orts oder Koordinaten "50.33, 6.94"
+        place: String,
+        /// Suchanfrage (Syntax wie in der Oberfläche)
+        query: String,
+        /// Manuellen Ort entfernen statt setzen (EXIF-Position beim nächsten Scan)
+        #[arg(long)]
+        clear: bool,
+    },
     /// Fotos suchen und Pfade ausgeben, z. B.: phototool search "kamera:sony #natur"
     Search {
         query: String,
@@ -215,6 +234,55 @@ fn run() -> Result<()> {
                 for t in loose {
                     println!("      └ {} ({})", t.name, fmt_count(t.count));
                 }
+            }
+            Ok(())
+        }
+        Cmd::Places { add, coords } => {
+            let db = Db::open(&lib.db_path())?;
+            if let (Some(name), Some(c)) = (add, coords) {
+                let Some((lat, lon)) = phototool::db::parse_coords(&c) else {
+                    bail!("Koordinaten nicht erkannt: {c} (Format: 50.3356, 6.9475)");
+                };
+                db.create_place(&name, lat, lon)?;
+            }
+            for p in db.places()? {
+                println!(
+                    "{} – {:.5}, {:.5} ({} Fotos)",
+                    p.name,
+                    p.lat,
+                    p.lon,
+                    fmt_count(p.count)
+                );
+            }
+            Ok(())
+        }
+        Cmd::Locate {
+            place,
+            query,
+            clear,
+        } => {
+            let mut db = Db::open(&lib.db_path())?;
+            let ids = db.query_ids(&Filter {
+                query,
+                ..Default::default()
+            })?;
+            if clear {
+                db.clear_location(&ids)?;
+                println!(
+                    "Manueller Ort von {} Fotos entfernt",
+                    fmt_count(ids.len() as u64)
+                );
+            } else if let Some(p) = db.place_by_name(&place)? {
+                db.assign_place(&ids, p.id)?;
+                println!("{} → {} Fotos", p.name, fmt_count(ids.len() as u64));
+            } else if let Some((lat, lon)) = phototool::db::parse_coords(&place) {
+                db.set_location(&ids, lat, lon)?;
+                println!(
+                    "Standort {lat:.5}, {lon:.5} → {} Fotos",
+                    fmt_count(ids.len() as u64)
+                );
+            } else {
+                bail!("Ort „{place}“ gibt es nicht – erst mit `phototool places --add` anlegen");
             }
             Ok(())
         }
