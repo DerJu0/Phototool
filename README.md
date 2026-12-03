@@ -9,7 +9,7 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Schnelle Thumbnails:** Eingebettete EXIF-Vorschauen, JPEG-DCT-Skalierung und ein persistenter Thumbnail-Cache. Bei großen Kacheln (Schieberegler oben rechts) wird automatisch eine schärfere 768-px-Stufe nachgeladen.
 * **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach dem Zuordnen bleibt das Foto ausgewählt. Wer schnell durchsortieren möchte, schaltet unter ⚙ → „Automatisch zum nächsten Foto springen“ ein: Dann wählt jede Zuordnung an einem einzelnen Foto (Kategorie oder Unterkategorie hinzufügen/entfernen, Sterne, Farbe – per Klick oder Taste) automatisch das nächste Foto aus.
 * **Kategorien mit Unterkategorien:** z. B. **Tiere** › Katze, Hund. Wer einem Foto eine Unterkategorie gibt, bekommt die Hauptkategorie automatisch dazu.
-* **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie und Unterkategorie, Dateiname, Pfad und Aufnahmedatum (`01.01.2026`, Monat, Jahr, Zeitraum), kombinierbar und mit Ausschluss (`kamera:sony kategorie:tiere -sub:hund`).
+* **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie und Unterkategorie, Dateiname, Pfad und Aufnahmedatum (`01.01.2026`, Monat, Jahr, Zeitraum), kombinierbar und mit Ausschluss (`kamera:sony kategorie:tiere -sub:hund`). Kategorien lassen sich auch per `Alt`+Klick in der Seitenleiste aus den Ergebnissen ausschließen.
 * **Duplikate finden:** bit-identische Dateien und ähnliche Bilder (verkleinert, neu gespeichert, leicht bearbeitet); pro Gruppe das beste behalten, den Rest in den Papierkorb, verschieben oder als „Duplikat“ markieren.
 * **Sterne, Farbmarken, Vergleich:** 0–5 Sterne (`Strg+Zahl`), fünf Farbmarken (`Alt+Zahl`), 2–4 Fotos nebeneinander vergleichen (`C`).
 * **Automatische Beobachtung:** neue, geänderte und gelöschte Fotos werden sofort übernommen – ohne Neuscan.
@@ -147,6 +147,9 @@ Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. L
 | `format:hoch` / `quer` / `quadrat` | Hoch-, Querformat oder quadratisch |
 | `ort:nürburgring` | gespeicherter Ort |
 | `-sub:privat` | Ausschluss |
+| `bmw -kategorie:motorsport` | „BMW“, aber ohne Fotos der Kategorie Motorsport (samt ihrer Unterkategorien) |
+
+**Kategorien ausschließen per Klick:** In der Seitenleiste blendet `Alt`+Klick auf eine Kategorie oder Unterkategorie deren Fotos aus (alternativ: Rechtsklick → „Aus Ergebnissen ausschließen“). Ausgeschlossene Einträge erscheinen durchgestrichen und oben als roter Chip „OHNE …“; ein Klick auf den Chip oder erneut `Alt`+Klick bezieht sie wieder ein. Das lässt sich frei mit der Suche kombinieren. Ein Rechtsklick auf einen Suchbegriff-Chip kehrt ihn um (`kategorie:x` ↔ `-kategorie:x`).
 
 Mehrere Begriffe müssen alle zutreffen. Englische Präfixe (`camera:`, `lens:`, `category:`, `path:`) funktionieren ebenfalls. Groß- und Kleinschreibung spielt keine Rolle.
 

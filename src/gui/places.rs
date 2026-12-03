@@ -72,9 +72,8 @@ impl App {
                     dot: None,
                     label: s.label(),
                     count: Some(self.shape_counts[i]),
-                    kbd: None,
                     selected,
-                    warn: false,
+                    ..Default::default()
                 },
             );
             if resp.clicked() {
@@ -100,12 +99,10 @@ impl App {
                 ui,
                 NavItem {
                     icon: Some("📍"),
-                    dot: None,
                     label: &pl.name,
                     count: Some(pl.count),
-                    kbd: None,
                     selected,
-                    warn: false,
+                    ..Default::default()
                 },
             );
             if resp.clicked() {

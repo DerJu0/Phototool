@@ -195,6 +195,10 @@ struct Suggestion {
 enum Action {
     CategoryFilter(CategoryFilter),
     ToggleTagFilter(i64),
+    /// Hauptkategorie aus den Ergebnissen ausschließen / wieder einbeziehen
+    ToggleExcludeCategory(i64),
+    /// Unterkategorie aus den Ergebnissen ausschließen / wieder einbeziehen
+    ToggleExcludeTag(i64),
     ToggleYear(i32),
     ToggleRoot(i64),
     ResetFilters,
@@ -895,6 +899,16 @@ impl App {
                 .filter(|(i, _)| *i != index)
                 .map(|(_, t)| t)
                 .collect();
+        self.search_text = self.query_from_terms(&terms);
+        self.apply_search();
+    }
+
+    /// Kehrt einen Suchbegriff um: `kategorie:x` ↔ `-kategorie:x`.
+    fn invert_search_term(&mut self, index: usize) {
+        let mut terms = phototool::search::parse(&self.filter.query, self.filter.scope);
+        if let Some(t) = terms.get_mut(index) {
+            t.negate = !t.negate;
+        }
         self.search_text = self.query_from_terms(&terms);
         self.apply_search();
     }
@@ -1676,10 +1690,13 @@ impl App {
     fn run_action(&mut self, a: Action) {
         match a {
             Action::CategoryFilter(c) => {
-                let f = Filter {
+                let mut f = Filter {
                     category: c,
                     ..self.filter.clone()
                 };
+                if let CategoryFilter::Category(id) = c {
+                    f.exclude_categories.retain(|x| *x != id);
+                }
                 self.set_filter(f);
             }
             Action::ToggleTagFilter(t) => {
@@ -1688,10 +1705,37 @@ impl App {
                 } else {
                     Some(t)
                 };
-                self.set_filter(Filter {
+                let mut f = Filter {
                     tag,
                     ..self.filter.clone()
-                });
+                };
+                f.exclude_tags.retain(|x| Some(*x) != tag);
+                self.set_filter(f);
+            }
+            Action::ToggleExcludeCategory(c) => {
+                let mut f = self.filter.clone();
+                if let Some(i) = f.exclude_categories.iter().position(|x| *x == c) {
+                    f.exclude_categories.remove(i);
+                } else {
+                    f.exclude_categories.push(c);
+                    // Gleichzeitig filtern und ausschließen ergibt nichts
+                    if f.category == CategoryFilter::Category(c) {
+                        f.category = CategoryFilter::All;
+                    }
+                }
+                self.set_filter(f);
+            }
+            Action::ToggleExcludeTag(t) => {
+                let mut f = self.filter.clone();
+                if let Some(i) = f.exclude_tags.iter().position(|x| *x == t) {
+                    f.exclude_tags.remove(i);
+                } else {
+                    f.exclude_tags.push(t);
+                    if f.tag == Some(t) {
+                        f.tag = None;
+                    }
+                }
+                self.set_filter(f);
             }
             Action::ToggleYear(y) => {
                 let year = if self.filter.year == Some(y) {

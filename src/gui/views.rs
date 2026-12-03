@@ -620,6 +620,36 @@ impl App {
                     actions.push(Action::ToggleTagFilter(t));
                 }
             }
+            let err = ui.visuals().error_fg_color;
+            let ex_stroke = Stroke::new(1.0_f32, err);
+            for &c in &f.exclude_categories {
+                if chip(
+                    ui,
+                    format!("OHNE {}  ✖", self.category_name(c).to_uppercase()),
+                    fill,
+                    err,
+                    ex_stroke,
+                )
+                .on_hover_text("Ausgeschlossen (samt Unterkategorien) – Klick: wieder einbeziehen")
+                .clicked()
+                {
+                    actions.push(Action::ToggleExcludeCategory(c));
+                }
+            }
+            for &t in &f.exclude_tags {
+                if chip(
+                    ui,
+                    format!("OHNE {}  ✖", self.sub_label(t).to_uppercase()),
+                    fill,
+                    err,
+                    ex_stroke,
+                )
+                .on_hover_text("Ausgeschlossen – Klick: wieder einbeziehen")
+                .clicked()
+                {
+                    actions.push(Action::ToggleExcludeTag(t));
+                }
+            }
             if let Some(y) = f.year {
                 if chip(ui, format!("📅 {y}  ✖"), fill, fg, stroke).clicked() {
                     actions.push(Action::ToggleYear(y));
@@ -644,22 +674,34 @@ impl App {
                 }
             }
             let mut remove_term = None;
+            let mut invert_term = None;
             for (i, t) in search::parse(&f.query, f.scope).iter().enumerate() {
-                let neg = if t.negate { "nicht " } else { "" };
-                if chip(
+                let (neg, col, st) = if t.negate {
+                    ("ohne ", err, ex_stroke)
+                } else {
+                    ("", fg, stroke)
+                };
+                let resp = chip(
                     ui,
                     format!("{}: {neg}{}  ✖", t.scope.label().to_uppercase(), t.value),
                     fill,
-                    fg,
-                    stroke,
+                    col,
+                    st,
                 )
-                .clicked()
-                {
+                .on_hover_text(
+                    "Klick: entfernen · Rechtsklick: umkehren (ausschließen / einschließen)",
+                );
+                if resp.clicked() {
                     remove_term = Some(i);
+                }
+                if resp.secondary_clicked() {
+                    invert_term = Some(i);
                 }
             }
             if let Some(i) = remove_term {
                 self.remove_search_term(i);
+            } else if let Some(i) = invert_term {
+                self.invert_search_term(i);
             }
             if ui
                 .link(
@@ -955,6 +997,7 @@ impl App {
                 .is_some_and(|t| children.iter().any(|ch| ch.id == t));
             let expanded = self.expanded.contains(&c.id) || filtered_child;
             let selected = self.filter.category == CategoryFilter::Category(c.id);
+            let excluded = self.filter.exclude_categories.contains(&c.id);
             let mut toggle_expand = false;
             let resp = ui
                 .horizontal(|ui| {
@@ -999,6 +1042,7 @@ impl App {
                             count: Some(c.count),
                             kbd: c.hotkey,
                             selected,
+                            excluded,
                             ..Default::default()
                         },
                     )
@@ -1012,19 +1056,39 @@ impl App {
                 }
             }
             if resp.clicked() {
-                actions.push(Action::CategoryFilter(if selected {
-                    CategoryFilter::All
+                if ui.input(|i| i.modifiers.alt) {
+                    actions.push(Action::ToggleExcludeCategory(c.id));
                 } else {
-                    CategoryFilter::Category(c.id)
-                }));
+                    actions.push(Action::CategoryFilter(if selected {
+                        CategoryFilter::All
+                    } else {
+                        CategoryFilter::Category(c.id)
+                    }));
+                }
             }
-            resp.on_hover_text(match c.hotkey {
-                Some(k) => format!("Taste {k} weist die Auswahl zu · Rechtsklick für Optionen"),
-                None => "Rechtsklick für Optionen".into(),
+            resp.on_hover_text(match (excluded, c.hotkey) {
+                (true, _) => "Ausgeschlossen: Fotos dieser Kategorie werden nicht angezeigt\n\
+                              Alt+Klick: wieder einbeziehen"
+                    .into(),
+                (false, Some(k)) => format!(
+                    "Taste {k} weist die Auswahl zu · Alt+Klick: ausschließen · Rechtsklick für Optionen"
+                ),
+                (false, None) => "Alt+Klick: ausschließen · Rechtsklick für Optionen".into(),
             })
             .context_menu(|ui| {
                 if ui.button("✔ Auswahl zuweisen / entfernen").clicked() {
                     actions.push(Action::ToggleCategory(c.id));
+                    ui.close_menu();
+                }
+                if ui
+                    .button(if excluded {
+                        "↩ Wieder einbeziehen"
+                    } else {
+                        "🚫 Aus Ergebnissen ausschließen"
+                    })
+                    .clicked()
+                {
+                    actions.push(Action::ToggleExcludeCategory(c.id));
                     ui.close_menu();
                 }
                 if ui.button("➕ Unterkategorie anlegen …").clicked() {
@@ -1173,6 +1237,9 @@ impl App {
             }
         }
         let selected = self.filter.tag == Some(t.id);
+        // Auch ausgeschlossen, wenn die Hauptkategorie ausgeschlossen ist
+        let excluded = self.filter.exclude_tags.contains(&t.id)
+            || parent.is_some_and(|p| self.filter.exclude_categories.contains(&p));
         let line_col = theme::line(ui.visuals());
         let dot = parent.map(|p| cat_color(p).gamma_multiply(0.55));
         let resp = ui
@@ -1198,59 +1265,82 @@ impl App {
                         label: &t.name,
                         count: Some(t.count),
                         selected,
+                        excluded,
                         ..Default::default()
                     },
                 )
             })
             .inner;
+        let own_exclusion = self.filter.exclude_tags.contains(&t.id);
         if resp.clicked() {
-            actions.push(Action::ToggleTagFilter(t.id));
+            if ui.input(|i| i.modifiers.alt) {
+                actions.push(Action::ToggleExcludeTag(t.id));
+            } else {
+                actions.push(Action::ToggleTagFilter(t.id));
+            }
         }
         let cats = self.categories.clone();
-        resp.on_hover_text("Klick: filtern · Rechtsklick für Optionen")
-            .context_menu(|ui| {
-                if ui.button("✔ Auswahl zuordnen / entfernen").clicked() {
-                    actions.push(Action::ToggleTag(t.id));
-                    ui.close_menu();
-                }
-                if ui.button("✏ Umbenennen").clicked() {
-                    actions.push(Action::StartRename(Rename::Tag(t.id, t.name.clone())));
-                    ui.close_menu();
-                }
-                ui.menu_button("↪ Hauptkategorie", |ui| {
-                    for c in &cats {
-                        if ui
-                            .selectable_label(t.parent == Some(c.id), &c.name)
-                            .clicked()
-                        {
-                            actions.push(Action::SetSubParent(t.id, Some(c.id)));
-                            ui.close_menu();
-                        }
-                    }
-                    ui.separator();
+        resp.on_hover_text(if excluded && !own_exclusion {
+            "Ausgeschlossen über die Hauptkategorie · Rechtsklick für Optionen"
+        } else if excluded {
+            "Ausgeschlossen · Alt+Klick: wieder einbeziehen · Rechtsklick für Optionen"
+        } else {
+            "Klick: filtern · Alt+Klick: ausschließen · Rechtsklick für Optionen"
+        })
+        .context_menu(|ui| {
+            if ui.button("✔ Auswahl zuordnen / entfernen").clicked() {
+                actions.push(Action::ToggleTag(t.id));
+                ui.close_menu();
+            }
+            if ui
+                .button(if own_exclusion {
+                    "↩ Wieder einbeziehen"
+                } else {
+                    "🚫 Aus Ergebnissen ausschließen"
+                })
+                .clicked()
+            {
+                actions.push(Action::ToggleExcludeTag(t.id));
+                ui.close_menu();
+            }
+            if ui.button("✏ Umbenennen").clicked() {
+                actions.push(Action::StartRename(Rename::Tag(t.id, t.name.clone())));
+                ui.close_menu();
+            }
+            ui.menu_button("↪ Hauptkategorie", |ui| {
+                for c in &cats {
                     if ui
-                        .selectable_label(t.parent.is_none(), "Ohne Hauptkategorie")
+                        .selectable_label(t.parent == Some(c.id), &c.name)
                         .clicked()
                     {
-                        actions.push(Action::SetSubParent(t.id, None));
+                        actions.push(Action::SetSubParent(t.id, Some(c.id)));
                         ui.close_menu();
                     }
-                });
-                ui.separator();
-                if ui.button("📤 Exportieren (kopieren) …").clicked() {
-                    actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Copy));
-                    ui.close_menu();
-                }
-                if ui.button("📦 Exportieren (verschieben) …").clicked() {
-                    actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Move));
-                    ui.close_menu();
                 }
                 ui.separator();
-                if ui.button("🗑 Unterkategorie löschen").clicked() {
-                    actions.push(Action::AskDeleteTag(t.id));
+                if ui
+                    .selectable_label(t.parent.is_none(), "Ohne Hauptkategorie")
+                    .clicked()
+                {
+                    actions.push(Action::SetSubParent(t.id, None));
                     ui.close_menu();
                 }
             });
+            ui.separator();
+            if ui.button("📤 Exportieren (kopieren) …").clicked() {
+                actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Copy));
+                ui.close_menu();
+            }
+            if ui.button("📦 Exportieren (verschieben) …").clicked() {
+                actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Move));
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("🗑 Unterkategorie löschen").clicked() {
+                actions.push(Action::AskDeleteTag(t.id));
+                ui.close_menu();
+            }
+        });
     }
 
     /// Filter nach Sternen und Farbmarke (setzt Suchbegriffe sterne:/farbe:).
@@ -2612,6 +2702,10 @@ impl App {
                         ("format:hoch  ·  quer  ·  quadrat", "Hoch-/Querformat"),
                         ("ort:nürburgring", "Gespeicherter Ort"),
                         ("-sub:privat", "Ausschließen"),
+                        (
+                            "-kategorie:motorsport",
+                            "Kategorie samt Unterkategorien ausschließen (oder Alt+Klick in der Seitenleiste)",
+                        ),
                     ] {
                         ui.label(RichText::new(k).monospace());
                         ui.label(d);

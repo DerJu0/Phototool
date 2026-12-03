@@ -359,6 +359,10 @@ pub enum Facet {
 pub struct Filter {
     pub category: CategoryFilter,
     pub tag: Option<i64>,
+    /// Ausgeschlossene Hauptkategorien (samt ihrer Unterkategorien)
+    pub exclude_categories: Vec<i64>,
+    /// Ausgeschlossene Unterkategorien
+    pub exclude_tags: Vec<i64>,
     pub year: Option<i32>,
     pub root: Option<i64>,
     /// Suchtext in [`crate::search`]-Syntax
@@ -586,8 +590,15 @@ fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
         SearchScope::Camera => (format!("COALESCE(p.camera, ''){LIKE}"), 1),
         SearchScope::Lens => (format!("COALESCE(p.lens, ''){LIKE}"), 1),
         SearchScope::Path => (format!("p.path{LIKE}"), 1),
-        // Haupt- und Unterkategorien
-        SearchScope::Category => (format!("({cat} OR {tag})"), 2),
+        // Haupt- und Unterkategorien; `-kategorie:motorsport` schließt auch die
+        // Unterkategorien von „Motorsport“ aus
+        SearchScope::Category => (
+            format!(
+                "({cat} OR {tag} OR EXISTS (SELECT 1 FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id \
+                 JOIN categories c ON c.id = t.parent_id WHERE pt.photo_id = p.id AND c.name{LIKE}))"
+            ),
+            3,
+        ),
         SearchScope::Tag => (tag, 1),
         SearchScope::Date | SearchScope::Rating | SearchScope::Label | SearchScope::Format => {
             unreachable!()
@@ -1164,6 +1175,20 @@ impl Db {
         }
         if let Some(t) = f.tag {
             sql.push_str(" AND p.id IN (SELECT photo_id FROM photo_tags WHERE tag_id = ?)");
+            args.push(Value::Integer(t));
+        }
+        for &c in &f.exclude_categories {
+            // Hauptkategorie selbst oder eine ihrer Unterkategorien
+            sql.push_str(
+                " AND p.id NOT IN (SELECT photo_id FROM photo_categories WHERE category_id = ?) \
+                 AND p.id NOT IN (SELECT pt.photo_id FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id \
+                 WHERE t.parent_id = ?)",
+            );
+            args.push(Value::Integer(c));
+            args.push(Value::Integer(c));
+        }
+        for &t in &f.exclude_tags {
+            sql.push_str(" AND p.id NOT IN (SELECT photo_id FROM photo_tags WHERE tag_id = ?)");
             args.push(Value::Integer(t));
         }
         if let Some(y) = f.year {
@@ -2412,6 +2437,39 @@ mod tests {
         assert_eq!(in_tiere.len(), 3);
         assert_eq!(q(&db, "kategorie:katze"), 2);
         assert_eq!(q(&db, "kategorie:tiere"), 3);
+
+        // Ausschließen: Hauptkategorie samt Unterkategorien bzw. einzelne Unterkategorie
+        let n = all.len();
+        let count = |f: Filter| db.query_ids(&f).unwrap().len();
+        assert_eq!(
+            count(Filter {
+                exclude_categories: vec![tiere],
+                ..Default::default()
+            }),
+            n - 3
+        );
+        assert_eq!(
+            count(Filter {
+                exclude_tags: vec![katze],
+                ..Default::default()
+            }),
+            n - 2
+        );
+        assert_eq!(q(&db, "-kategorie:katze"), n - 2);
+        assert_eq!(q(&db, "-kategorie:tiere"), n - 3);
+        // Nur Unterkategorie (ohne Hauptkategorie) zugeordnet: trotzdem ausgeschlossen
+        db.conn
+            .execute("DELETE FROM photo_categories WHERE photo_id = ?", [all[0]])
+            .unwrap();
+        assert_eq!(q(&db, "-kategorie:tiere"), n - 3);
+        assert_eq!(
+            count(Filter {
+                exclude_categories: vec![tiere],
+                ..Default::default()
+            }),
+            n - 3
+        );
+        db.toggle_category(&all[..1], tiere).unwrap();
 
         // Hauptkategorie entfernen -> Unterkategorien gehen mit
         assert!(!db.toggle_category(&all, tiere).unwrap()); // alle haben sie -> entfernen

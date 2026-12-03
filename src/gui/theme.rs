@@ -536,6 +536,8 @@ pub struct NavItem<'a> {
     pub kbd: Option<u8>,
     pub selected: bool,
     pub warn: bool,
+    /// Aus den Ergebnissen ausgeschlossen: durchgestrichen und blass
+    pub excluded: bool,
 }
 
 /// Zeile der Seitenleiste: ausgewählt = Tintenblock mit gelber Kante.
@@ -582,7 +584,13 @@ pub fn nav_item(ui: &mut Ui, item: NavItem) -> Response {
             );
             x += 22.0;
         }
-        let text_color = if item.warn { v.warn_fg_color } else { fg };
+        let text_color = if item.warn {
+            v.warn_fg_color
+        } else if item.excluded {
+            v.weak_text_color()
+        } else {
+            fg
+        };
         let mut right = rect.right() - 8.0;
         if let Some(n) = item.count {
             let col = if item.selected {
@@ -619,8 +627,21 @@ pub fn nav_item(ui: &mut Ui, item: NavItem) -> Response {
             text_color,
             right - x,
         );
+        let w = g.size().x;
         ui.painter()
             .galley(pos2(x, cy - g.size().y / 2.0), g, text_color);
+        if item.excluded {
+            // Durchgestrichen + rote Markierung am Rand
+            ui.painter().line_segment(
+                [pos2(x - 2.0, cy), pos2(x + w + 2.0, cy)],
+                Stroke::new(1.5_f32, v.error_fg_color),
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(rect.min, vec2(4.0, rect.height())),
+                0.0,
+                v.error_fg_color,
+            );
+        }
     }
     resp
 }
