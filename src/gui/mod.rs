@@ -376,7 +376,9 @@ impl App {
             .and_then(|s| s.parse().ok())
             .unwrap_or(180.0);
         let show_inspector = setting("inspector").map(|s| s == "1").unwrap_or(true);
-        let auto_advance = setting("auto_advance").map(|s| s == "1").unwrap_or(true);
+        // Standard: aus – nach dem Zuordnen bleibt das aktuelle Foto ausgewählt.
+        // Gespeichert unter neuem Schlüssel, damit der alte Standard („an“) nicht nachwirkt.
+        let auto_advance = setting("auto_advance_v2").is_some_and(|s| s == "1");
         let watch_enabled = setting("watch").map(|s| s == "1").unwrap_or(true);
         let crop_tiles = setting("crop").map(|s| s == "1").unwrap_or(true);
         let sidebar_collapsed = setting("sidebar_collapsed").is_some_and(|s| s == "1");

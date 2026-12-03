@@ -139,7 +139,7 @@ impl App {
                                 .changed()
                             {
                                 self.auto_advance = aa;
-                                self.save_setting("auto_advance", if aa { "1" } else { "0" });
+                                self.save_setting("auto_advance_v2", if aa { "1" } else { "0" });
                             }
                             ui.label(
                                 RichText::new("   gilt für Tasten 1–9, 0 und Strg+0–5")
