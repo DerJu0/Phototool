@@ -10,12 +10,16 @@
 //! `theme.rs` = Erscheinungsbild und Widgets, `loader.rs` = Hintergrund-Lader.
 
 mod calendar;
+mod compare;
+mod dups;
 mod loader;
 mod map;
 mod menus;
 mod props;
+mod stats;
 mod theme;
 mod views;
+mod watch;
 
 use anyhow::Result;
 use eframe::egui::{self, Key, Modifiers};
@@ -38,6 +42,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use theme::Toast;
+
+/// Hintergrundaufgabe: Meldung + betroffene Foto-IDs
+type BgHandle = JoinHandle<Result<(String, Vec<i64>), String>>;
 
 /// (Auswahl-Generation, Vorschau-Index, Cursor)
 type TargetKey = (u64, Option<usize>, Option<usize>);
@@ -106,6 +113,10 @@ enum Confirm {
         name: String,
         count: u64,
     },
+    Trash {
+        ids: Vec<i64>,
+        bytes: u64,
+    },
     Export {
         source: ExportSource,
         name: String,
@@ -173,6 +184,16 @@ enum Action {
     ToggleSidebar,
     /// Datumsfilter setzen (Wert in Such-Syntax, z. B. 01.01.2026) oder entfernen
     SetDate(Option<String>),
+    /// Suchbegriff eines Bereichs setzen/entfernen (z. B. Sterne, Farbe)
+    SetScopeTerm(SearchScope, Option<String>),
+    SetRating(u8),
+    SetLabel(u8),
+    OpenCompare,
+    StartDuplicateSearch,
+    /// Fotos in den Papierkorb (nach Bestätigung)
+    AskTrash(Vec<i64>),
+    TagPhotos(Vec<i64>, String),
+    OpenStats,
     ClearSelection,
 }
 
@@ -180,6 +201,7 @@ enum Action {
 enum ViewMode {
     Grid,
     Map,
+    Duplicates,
 }
 
 struct App {
@@ -260,6 +282,12 @@ struct App {
     scan: Option<ScanJob>,
     export: Option<ExportJob>,
     preview: Option<Preview>,
+    compare: Option<compare::Compare>,
+    dups: dups::DupState,
+    watcher: watch::Watcher,
+    stats_window: Option<stats::StatsWindow>,
+    /// Allgemeine Hintergrundaufgabe (z. B. Papierkorb): Beschriftung + Ergebnis
+    bg_job: Option<(String, BgHandle)>,
     confirm: Option<Confirm>,
     toasts: Vec<Toast>,
     status: String,
@@ -291,6 +319,7 @@ impl App {
             .unwrap_or(180.0);
         let show_inspector = setting("inspector").map(|s| s == "1").unwrap_or(true);
         let auto_advance = setting("auto_advance").map(|s| s == "1").unwrap_or(true);
+        let watch_enabled = setting("watch").map(|s| s == "1").unwrap_or(true);
         let crop_tiles = setting("crop").map(|s| s == "1").unwrap_or(true);
         let sidebar_collapsed = setting("sidebar_collapsed").is_some_and(|s| s == "1");
         let map = map::MapView::new(lib.dir.join("tiles"), cc.egui_ctx.clone());
@@ -361,6 +390,11 @@ impl App {
             scan: None,
             export: None,
             preview: None,
+            compare: None,
+            dups: dups::DupState::default(),
+            watcher: watch::Watcher::new(cc.egui_ctx.clone(), watch_enabled),
+            stats_window: None,
+            bg_job: None,
             confirm: None,
             toasts: Vec::new(),
             status: String::new(),
@@ -702,14 +736,19 @@ impl App {
 
     /// Ersetzt alle Datumsbegriffe der Suche durch alue (oder entfernt sie).
     fn set_date_term(&mut self, value: Option<String>) {
+        self.set_scope_term(SearchScope::Date, value);
+    }
+
+    /// Ersetzt alle Suchbegriffe eines Bereichs durch `value` (oder entfernt sie).
+    fn set_scope_term(&mut self, scope: SearchScope, value: Option<String>) {
         let mut terms: Vec<phototool::search::Term> =
             phototool::search::parse(&self.filter.query, self.filter.scope)
                 .into_iter()
-                .filter(|t| t.scope != SearchScope::Date)
+                .filter(|t| t.scope != scope)
                 .collect();
         if let Some(v) = value {
             terms.push(phototool::search::Term {
-                scope: SearchScope::Date,
+                scope,
                 value: v,
                 negate: false,
             });
@@ -764,7 +803,9 @@ impl App {
                 return v.clone();
             }
         }
-        let v: Vec<i64> = if let Some(p) = &self.preview {
+        let v: Vec<i64> = if let Some(c) = &self.compare {
+            c.ids.get(c.focus).copied().into_iter().collect()
+        } else if let Some(p) = &self.preview {
             self.ids.get(p.index).copied().into_iter().collect()
         } else if self.selection.len() == 1 {
             self.selection.iter().copied().collect()
@@ -1157,9 +1198,47 @@ impl App {
         }
     }
 
+    fn poll_background(&mut self, ctx: &egui::Context) {
+        let done = self.bg_job.as_ref().is_some_and(|(_, h)| h.is_finished());
+        if !done {
+            if self.bg_job.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+            return;
+        }
+        let (_, h) = self.bg_job.take().expect("vorhanden");
+        match h.join() {
+            Ok(Ok((msg, removed))) => {
+                self.notify(msg);
+                let set: HashSet<i64> = removed.into_iter().collect();
+                self.dup_forget(&set);
+                self.meta.clear();
+                self.refresh_all(false);
+            }
+            Ok(Err(e)) => self.notify_err(e),
+            Err(_) => self.notify_err("Hintergrundaufgabe abgestürzt"),
+        }
+    }
+
     fn receive_images(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.loader.rx.try_recv() {
             match msg.image {
+                Ok(img)
+                    if msg.preview
+                        && self
+                            .compare
+                            .as_ref()
+                            .is_some_and(|c| c.ids.contains(&msg.id)) =>
+                {
+                    let tex = ctx.load_texture(
+                        format!("cmp-{}", msg.id),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    if let Some(c) = &mut self.compare {
+                        c.tex.insert(msg.id, tex);
+                    }
+                }
                 Ok(img) if msg.preview => {
                     if let Some(p) = &mut self.preview {
                         if self.ids.get(p.index) == Some(&msg.id) {
@@ -1248,6 +1327,29 @@ impl App {
             Key::Num9 => Some(9),
             _ => None,
         };
+        if let (Some(d), true) = (digit, m.command && !m.shift) {
+            if d <= 5 {
+                self.deferred.push(Action::SetRating(d));
+            }
+            return;
+        }
+        if let (Some(d), true) = (digit, m.alt) {
+            if d <= 5 {
+                self.deferred.push(Action::SetLabel(d));
+            }
+            return;
+        }
+        if self.compare.is_some() && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::Escape) {
+            if let Some(c) = &mut self.compare {
+                match key {
+                    Key::ArrowLeft => c.focus = c.focus.saturating_sub(1),
+                    Key::ArrowRight => c.focus = (c.focus + 1).min(c.ids.len().saturating_sub(1)),
+                    _ => self.compare = None,
+                }
+            }
+            self.sel_gen += 1;
+            return;
+        }
         if let Some(d) = digit {
             if d == 0 {
                 self.clear_categories();
@@ -1285,7 +1387,8 @@ impl App {
             }
             Key::F1 => self.show_help = !self.show_help,
             Key::Escape if pv => self.preview = None,
-            Key::Escape if self.view == ViewMode::Map => self.view = ViewMode::Grid,
+            Key::Escape if self.view != ViewMode::Grid => self.view = ViewMode::Grid,
+            Key::C if !m.command && !pv => self.deferred.push(Action::OpenCompare),
             Key::Escape => self.clear_selection(),
             Key::Enter | Key::Space if pv => self.preview = None,
             Key::Enter | Key::Space => {
@@ -1554,12 +1657,117 @@ impl App {
                 self.save_setting("sidebar_collapsed", v);
             }
             Action::ClearSelection => self.clear_selection(),
+            Action::SetScopeTerm(s, v) => self.set_scope_term(s, v),
+            Action::SetRating(r) => {
+                let targets = self.targets();
+                if targets.is_empty() {
+                    return;
+                }
+                let res = self.db.set_rating(&targets, r);
+                if self.report(res).is_some() {
+                    self.invalidate(&targets);
+                    self.status =
+                        format!("{} Foto(s): {} Sterne", fmt_count(targets.len() as u64), r);
+                    if self.compare.is_none() {
+                        self.after_assign(targets.len());
+                    }
+                }
+            }
+            Action::SetLabel(l) => {
+                let targets = self.targets();
+                if targets.is_empty() {
+                    return;
+                }
+                let res = self.db.set_label(&targets, l);
+                if self.report(res).is_some() {
+                    self.invalidate(&targets);
+                    let name = phototool::db::LABELS
+                        .iter()
+                        .find(|x| x.0 == l)
+                        .map(|x| x.1)
+                        .unwrap_or("keine");
+                    self.status =
+                        format!("{} Foto(s): Farbe {name}", fmt_count(targets.len() as u64));
+                }
+            }
+            Action::OpenCompare => self.open_compare(),
+            Action::StartDuplicateSearch => self.start_duplicate_search(),
+            Action::AskTrash(ids) => {
+                self.ensure_meta(&ids);
+                let bytes = ids
+                    .iter()
+                    .filter_map(|i| self.meta.get(i))
+                    .map(|m| m.size)
+                    .sum();
+                self.confirm = Some(Confirm::Trash { ids, bytes });
+            }
+            Action::TagPhotos(ids, name) => {
+                let r = self
+                    .db
+                    .get_or_create_tag(&name)
+                    .and_then(|t| self.db.set_tag(&ids, t, true));
+                if self.report(r).is_some() {
+                    self.invalidate(&ids);
+                    self.refresh_tags();
+                    self.notify(format!("#{name} → {} Foto(s)", fmt_count(ids.len() as u64)));
+                }
+            }
+            Action::OpenStats => {
+                let r = self.db.detailed_stats();
+                if let Some(s) = self.report(r) {
+                    self.stats_window = Some(stats::StatsWindow::new(s));
+                }
+            }
             Action::SetDate(v) => self.set_date_term(v),
         }
     }
 
     fn confirm_yes(&mut self, c: Confirm) {
         match c {
+            Confirm::Trash { ids, .. } => {
+                self.ensure_meta(&ids);
+                let files: Vec<(i64, String)> = ids
+                    .iter()
+                    .filter_map(|i| self.meta.get(i))
+                    .map(|m| (m.id, m.path.clone()))
+                    .collect();
+                let db_path = self.lib.db_path();
+                let n = files.len();
+                let handle = std::thread::spawn(move || {
+                    // In Blöcken in den Papierkorb; schlägt ein Block fehl, einzeln versuchen
+                    let mut done: Vec<i64> = Vec::new();
+                    let mut failed = 0usize;
+                    // Nur Dateien auf Laufwerken mit Papierkorb – sonst würde endgültig gelöscht
+                    let (files, skipped): (Vec<_>, Vec<_>) =
+                        files.into_iter().partition(|f| has_recycle_bin(&f.1));
+                    failed += skipped.len();
+                    for chunk in files.chunks(100) {
+                        let paths: Vec<&str> = chunk.iter().map(|f| f.1.as_str()).collect();
+                        if trash::delete_all(&paths).is_ok() {
+                            done.extend(chunk.iter().map(|f| f.0));
+                        } else {
+                            for (id, p) in chunk {
+                                if trash::delete(p).is_ok() || !std::path::Path::new(p).exists() {
+                                    done.push(*id);
+                                } else {
+                                    failed += 1;
+                                }
+                            }
+                        }
+                    }
+                    let mut db = Db::open(&db_path).map_err(|e| format!("{e:#}"))?;
+                    db.delete_photos(&done).map_err(|e| format!("{e:#}"))?;
+                    let mut msg = format!(
+                        "{} Fotos in den Papierkorb verschoben",
+                        fmt_count(done.len() as u64)
+                    );
+                    if failed > 0 {
+                        msg.push_str(&format!(" · {failed} nicht möglich (Netz- oder Wechsellaufwerk ohne Papierkorb)"));
+                    }
+                    Ok((msg, done))
+                });
+                self.bg_job = Some((format!("Papierkorb: {} Fotos", fmt_count(n as u64)), handle));
+            }
             Confirm::RemoveRoot { id, .. } => {
                 let r = self.db.remove_root(id);
                 if self.report(r).is_some() {
@@ -1607,6 +1815,28 @@ fn date_range_of(f: &Filter) -> Option<phototool::search::DateRange> {
         .into_iter()
         .filter(|t| t.scope == SearchScope::Date && !t.negate)
         .find_map(|t| phototool::search::parse_date_range(&t.value, true))
+}
+
+/// Hat das Laufwerk einer Datei einen Papierkorb? Unter Windows nur lokale
+/// Festplatten – Netzlaufwerke und USB-Sticks würden endgültig löschen.
+fn has_recycle_bin(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        if path.starts_with(r"\\") {
+            return false;
+        }
+        let root: Vec<u16> = match path.get(..3) {
+            Some(r) if r.ends_with(":\\") => r.encode_utf16().chain(std::iter::once(0)).collect(),
+            _ => return false,
+        };
+        // 3 = DRIVE_FIXED
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == 3 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 /// Öffnet eine Datei mit dem Standardprogramm des Systems.
@@ -1658,6 +1888,32 @@ impl eframe::App for App {
         self.frame_no += 1;
         self.receive_images(ctx);
         self.poll_jobs(ctx);
+        self.poll_dups(ctx);
+        self.poll_background(ctx);
+        let roots = self.roots.clone();
+        self.watcher.sync(&roots);
+        let busy = self.scan.is_some() || self.export.is_some();
+        if let Some(res) = self.watcher.poll(&self.lib.db_path(), &self.lib.dir, busy) {
+            match res {
+                Ok(s) if s.added + s.updated + s.removed > 0 => {
+                    let mut parts = Vec::new();
+                    if s.added > 0 {
+                        parts.push(format!("{} neu", fmt_count(s.added)));
+                    }
+                    if s.updated > 0 {
+                        parts.push(format!("{} geändert", fmt_count(s.updated)));
+                    }
+                    if s.removed > 0 {
+                        parts.push(format!("{} entfernt", fmt_count(s.removed)));
+                    }
+                    self.notify(format!("Ordner-Beobachtung: {}", parts.join(", ")));
+                    self.meta.clear();
+                    self.refresh_all(false);
+                }
+                Ok(_) => {}
+                Err(e) => self.notify_err(format!("Ordner-Beobachtung: {e}")),
+            }
+        }
         if let Some(t) = self.search_dirty {
             if t.elapsed() >= SEARCH_DEBOUNCE {
                 self.apply_search();
@@ -1690,8 +1946,12 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| {
-                if self.preview.is_some() {
+                if self.compare.is_some() {
+                    self.compare_view(ui, &mut actions);
+                } else if self.preview.is_some() {
                     self.preview_view(ui, &mut actions);
+                } else if self.view == ViewMode::Duplicates {
+                    self.dup_view(ui, &mut actions);
                 } else if self.view == ViewMode::Map {
                     if self.map_dirty {
                         self.map_dirty = false;
@@ -1720,6 +1980,7 @@ impl eframe::App for App {
         }
         self.dialogs(ctx);
         self.props_window(ctx);
+        self.stats_window(ctx);
         self.help_window(ctx);
         theme::show_toasts(ctx, &mut self.toasts);
         self.evict();

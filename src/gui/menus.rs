@@ -196,6 +196,45 @@ impl App {
                 ui.close_menu();
             }
         });
+        ui.menu_button("☆  Bewertung", |ui| {
+            for r in (0..=5u8).rev() {
+                let have = metas.iter().filter(|m| m.rating == r).count();
+                let text = if r == 0 {
+                    "Keine Sterne   [Strg+0]".to_string()
+                } else {
+                    format!("{r} Sterne   [Strg+{r}]")
+                };
+                if ui.button(format!("{}  {text}", mark(have, n))).clicked() {
+                    self.deferred.push(Action::SetRating(r));
+                    ui.close_menu();
+                }
+            }
+        });
+        ui.menu_button("■  Farbmarke", |ui| {
+            for (l, name, _) in
+                std::iter::once((0u8, "Keine", [0u8; 3])).chain(phototool::db::LABELS)
+            {
+                let have = metas.iter().filter(|m| m.label == l).count();
+                let col = if l == 0 {
+                    ui.visuals().text_color()
+                } else {
+                    super::theme::label_color(l)
+                };
+                if ui
+                    .button(
+                        RichText::new(format!("{}  {name}   [Alt+{l}]", mark(have, n))).color(col),
+                    )
+                    .clicked()
+                {
+                    self.deferred.push(Action::SetLabel(l));
+                    ui.close_menu();
+                }
+            }
+        });
+        if (2..=4).contains(&n) && ui.button("⇆  Vergleichen   [C]").clicked() {
+            self.deferred.push(Action::OpenCompare);
+            ui.close_menu();
+        }
         ui.separator();
         if let Some(&first) = targets.first() {
             if ui.button("ℹ  Eigenschaften   [Alt+Enter]").clicked() {
@@ -290,6 +329,13 @@ impl App {
                                 }
                             });
                     });
+                    if ui
+                        .button("⇆ Vergleichen")
+                        .on_hover_text("2–4 Fotos nebeneinander vergleichen (C)")
+                        .clicked()
+                    {
+                        actions.push(Action::OpenCompare);
+                    }
                     if ui
                         .button("📤 Kopieren …")
                         .on_hover_text(

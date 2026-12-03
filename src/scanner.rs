@@ -181,6 +181,103 @@ pub fn scan_root(
     Ok(stats)
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ChangeStats {
+    pub added: u64,
+    pub updated: u64,
+    pub removed: u64,
+}
+
+/// Spielt einzelne Dateisystem-Änderungen ein (für die Ordner-Beobachtung):
+/// neue/geänderte Fotos werden analysiert, verschwundene Dateien bzw. Ordner
+/// entfernt. ignore (z. B. der Bibliotheksordner) wird übersprungen.
+pub fn apply_changes(
+    db: &mut Db,
+    paths: &[std::path::PathBuf],
+    ignore: &Path,
+) -> Result<ChangeStats> {
+    let mut stats = ChangeStats::default();
+    let roots = db.roots()?;
+    let ignore_key = ignore.to_string_lossy().to_string();
+    let mut work: Vec<(i64, String, u64, i64, bool)> = Vec::new();
+    let consider =
+        |p: &Path, work: &mut Vec<(i64, String, u64, i64, bool)>, db: &Db| -> Result<()> {
+            let s = p.to_string_lossy().to_string();
+            if crate::db::path_within(&s, &ignore_key) || file_kind(p).is_none() {
+                return Ok(());
+            }
+            let Some(root) = roots.iter().find(|r| crate::db::path_within(&s, &r.path)) else {
+                return Ok(());
+            };
+            // Nur Ordner unterhalb des Fotoordners prüfen (z. B. @eaDir, .thumbnails)
+            let rel = p.strip_prefix(&root.path).unwrap_or(p);
+            if rel.parent().is_some_and(|d| {
+                d.components()
+                    .any(|c| is_ignored_dir(&c.as_os_str().to_string_lossy()))
+            }) {
+                return Ok(());
+            }
+            let Ok(md) = std::fs::metadata(p) else {
+                return Ok(());
+            };
+            let size = md.len();
+            let mtime = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            match db.index_entry(&s)? {
+                Some(e) if e.size == size && e.mtime == mtime && e.meta_version >= META_VERSION => {
+                }
+                existing => work.push((root.id, s, size, mtime, existing.is_none())),
+            }
+            Ok(())
+        };
+    for p in paths {
+        if p.is_file() {
+            consider(p, &mut work, db)?;
+        } else if p.is_dir() {
+            // Neu angelegter oder hereinverschobener Ordner: Inhalt aufnehmen
+            for e in jwalk::WalkDir::new(p)
+                .skip_hidden(false)
+                .into_iter()
+                .flatten()
+            {
+                if e.file_type().is_file() {
+                    consider(&e.path(), &mut work, db)?;
+                }
+            }
+        } else {
+            // Datei oder Ordner existiert nicht mehr
+            let s = p.to_string_lossy().to_string();
+            if !crate::db::path_within(&s, &ignore_key) {
+                stats.removed += db.delete_path(&s)? as u64;
+            }
+        }
+    }
+    work.sort();
+    work.dedup_by(|a, b| a.1 == b.1);
+    let mut by_root: std::collections::HashMap<i64, Vec<NewPhoto>> =
+        std::collections::HashMap::new();
+    let analyzed: Vec<(i64, NewPhoto, bool)> = work
+        .par_iter()
+        .map(|(rid, p, s, m, new)| (*rid, analyze(p, *s, *m), *new))
+        .collect();
+    for (rid, photo, new) in analyzed {
+        if new {
+            stats.added += 1;
+        } else {
+            stats.updated += 1;
+        }
+        by_root.entry(rid).or_default().push(photo);
+    }
+    for (rid, photos) in by_root {
+        db.upsert_photos(rid, &photos)?;
+    }
+    Ok(stats)
+}
+
 /// Liest die Metadaten einer einzelnen Datei.
 pub fn analyze(path: &str, size: u64, mtime: i64) -> NewPhoto {
     let p = Path::new(path);
@@ -271,6 +368,39 @@ mod tests {
         let s = scan_root(&mut db, &r, 2, &progress).unwrap();
         assert_eq!(s.removed, 1);
         assert_eq!(db.query_ids(&Filter::default()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn watch_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("fotos");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut db = Db::open_in_memory().unwrap();
+        db.add_root(&root).unwrap();
+        let lib = dir.path().join("lib");
+        let img = RgbImage::new(16, 16);
+
+        // Neue Datei + neuer Ordner mit Inhalt
+        img.save(root.join("neu.jpg")).unwrap();
+        std::fs::create_dir_all(root.join("urlaub")).unwrap();
+        img.save(root.join("urlaub/1.jpg")).unwrap();
+        img.save(root.join("urlaub/2.jpg")).unwrap();
+        let s = apply_changes(&mut db, &[root.join("neu.jpg"), root.join("urlaub")], &lib).unwrap();
+        assert_eq!(s.added, 3);
+        // Unverändert erneut gemeldet -> nichts zu tun; Fremddateien ignorieren
+        std::fs::write(root.join("notiz.txt"), "x").unwrap();
+        let s = apply_changes(
+            &mut db,
+            &[root.join("neu.jpg"), root.join("notiz.txt")],
+            &lib,
+        )
+        .unwrap();
+        assert_eq!((s.added, s.updated), (0, 0));
+        // Ordner gelöscht -> alle Fotos darin entfernt
+        std::fs::remove_dir_all(root.join("urlaub")).unwrap();
+        let s = apply_changes(&mut db, &[root.join("urlaub")], &lib).unwrap();
+        assert_eq!(s.removed, 2);
+        assert_eq!(db.query_ids(&Filter::default()).unwrap().len(), 1);
     }
 
     #[test]

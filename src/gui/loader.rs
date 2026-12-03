@@ -33,7 +33,7 @@ pub struct Loaded {
 #[derive(Default)]
 struct State {
     thumbs: VecDeque<Job>,
-    preview: Option<Job>,
+    previews: VecDeque<Job>,
     inflight: HashSet<i64>,
     shutdown: bool,
 }
@@ -82,8 +82,13 @@ impl Loader {
 
     /// Fordert eine große Vorschau an (hat Vorrang vor Thumbnails).
     pub fn request_preview(&self, job: Job) {
-        self.shared.state.lock().unwrap().preview = Some(job);
-        self.shared.cv.notify_one();
+        self.request_previews(vec![job]);
+    }
+
+    /// Mehrere große Vorschauen (Vergleichsansicht); ersetzt offene Vorschau-Aufträge.
+    pub fn request_previews(&self, jobs: Vec<Job>) {
+        self.shared.state.lock().unwrap().previews = jobs.into();
+        self.shared.cv.notify_all();
     }
 }
 
@@ -111,7 +116,7 @@ fn worker(
                 if st.shutdown {
                     return;
                 }
-                if let Some(p) = st.preview.take() {
+                if let Some(p) = st.previews.pop_front() {
                     break p;
                 }
                 if let Some(j) = st.thumbs.pop_front() {

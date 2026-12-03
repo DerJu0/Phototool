@@ -76,6 +76,17 @@ enum Cmd {
         #[arg(short, long, default_value_t = 100)]
         limit: usize,
     },
+    /// Doppelte Fotos finden (identisch und ähnlich) und auflisten
+    Duplicates {
+        /// Nur bit-identische Dateien suchen
+        #[arg(long)]
+        exact_only: bool,
+        /// Toleranz für ähnliche Bilder (0–8)
+        #[arg(long, default_value_t = 5)]
+        distance: u32,
+        #[arg(short, long)]
+        threads: Option<usize>,
+    },
     /// Suchtreffer in einen Ordner kopieren, z. B.: phototool copy "#natur" --to E:\Auswahl
     Copy {
         /// Suchanfrage (Syntax wie in der Oberfläche)
@@ -218,6 +229,41 @@ fn run() -> Result<()> {
                     "vergeben an"
                 },
                 fmt_count(ids.len() as u64)
+            );
+            Ok(())
+        }
+        Cmd::Duplicates {
+            exact_only,
+            distance,
+            threads,
+        } => {
+            use phototool::duplicates::{find_duplicates, DupKind, DupOptions, DupProgress};
+            let mut db = Db::open(&lib.db_path())?;
+            let cache = ThumbCache::new(lib.thumbs_dir());
+            let opts = DupOptions {
+                identical: true,
+                similar: !exact_only,
+                max_distance: distance.min(8),
+                threads: threads.unwrap_or_else(scanner::default_threads),
+            };
+            eprintln!("Suche Duplikate …");
+            let groups = find_duplicates(&mut db, &cache, opts, &DupProgress::default())?;
+            let mut extra = 0usize;
+            for g in &groups {
+                let kind = match g.kind {
+                    DupKind::Identical => "IDENTISCH".to_string(),
+                    DupKind::Similar(d) => format!("ÄHNLICH Δ{d}"),
+                };
+                println!("[{kind}] {} Dateien", g.ids.len());
+                for p in db.get_photos(&g.ids)? {
+                    println!("  {:>10}  {}", human_bytes(p.size), p.path);
+                }
+                extra += g.ids.len() - 1;
+            }
+            eprintln!(
+                "{} Gruppen, {} überzählige Dateien",
+                fmt_count(groups.len() as u64),
+                fmt_count(extra as u64)
             );
             Ok(())
         }

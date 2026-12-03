@@ -42,8 +42,13 @@ CREATE TABLE IF NOT EXISTS photos (
     lens         TEXT,
     meta_version INTEGER NOT NULL DEFAULT 0,
     gps_lat      REAL,
-    gps_lon      REAL
+    gps_lon      REAL,
+    rating       INTEGER NOT NULL DEFAULT 0,
+    label        INTEGER NOT NULL DEFAULT 0,
+    phash        INTEGER,
+    fhash        INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_photos_size ON photos(size);
 CREATE INDEX IF NOT EXISTS idx_photos_date ON photos(date);
 CREATE INDEX IF NOT EXISTS idx_photos_root ON photos(root_id);
 CREATE TABLE IF NOT EXISTS categories (
@@ -72,6 +77,11 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 "#;
+
+/// (id, Pfad, Größe, Inhalts-Hash)
+pub type SizeRow = (i64, String, u64, Option<i64>);
+/// (id, Pfad, Größe, mtime, Bild-Hash)
+pub type HashRow = (i64, String, u64, i64, Option<i64>);
 
 /// Maximale Anzahl SQL-Parameter pro Anweisung.
 const CHUNK: usize = 900;
@@ -120,6 +130,10 @@ pub struct Photo {
     pub height: Option<u32>,
     pub orientation: u8,
     pub gps: Option<(f64, f64)>,
+    /// Sterne 0–5
+    pub rating: u8,
+    /// Farbmarke 0 = keine, 1–5 siehe [LABELS]
+    pub label: u8,
     pub categories: Vec<i64>,
     pub tags: Vec<i64>,
 }
@@ -208,6 +222,69 @@ pub struct Stats {
     pub outdated: u64,
 }
 
+/// Farbmarken (Nummer, Name, Farbe als RGB).
+pub const LABELS: [(u8, &str, [u8; 3]); 5] = [
+    (1, "Rot", [230, 50, 50]),
+    (2, "Gelb", [245, 200, 0]),
+    (3, "Grün", [40, 180, 80]),
+    (4, "Blau", [30, 120, 240]),
+    (5, "Violett", [150, 80, 230]),
+];
+
+/// Farbmarke aus Name oder Nummer („rot“, „2“, „keine“).
+pub fn label_from_str(s: &str) -> Option<u8> {
+    let s = s.trim().to_lowercase();
+    if let Ok(n) = s.parse::<u8>() {
+        return (n <= 5).then_some(n);
+    }
+    if matches!(s.as_str(), "keine" | "ohne" | "none") {
+        return Some(0);
+    }
+    let s = s.replace("ü", "u");
+    LABELS
+        .iter()
+        .find(|(_, n, _)| n.to_lowercase().replace("ü", "u").starts_with(&s) && !s.is_empty())
+        .map(|(i, _, _)| *i)
+        .or(match s.as_str() {
+            "red" => Some(1),
+            "yellow" => Some(2),
+            "green" | "gruen" => Some(3),
+            "blue" => Some(4),
+            "purple" | "lila" => Some(5),
+            _ => None,
+        })
+}
+
+/// Ausführliche Kennzahlen für das Statistik-Fenster.
+#[derive(Debug, Clone, Default)]
+pub struct DetailedStats {
+    pub photos: u64,
+    pub bytes: u64,
+    pub with_exif_date: u64,
+    pub with_gps: u64,
+    pub with_camera: u64,
+    pub categorized: u64,
+    pub tagged: u64,
+    pub rating_counts: [u64; 6],
+    pub label_counts: [u64; 6],
+    /// Dateiendung (klein) → Anzahl, Bytes
+    pub extensions: Vec<(String, u64, u64)>,
+    pub years: Vec<(i32, u64)>,
+    /// Anzahl je Monat (Jan = 0) über alle Jahre
+    pub months: [u64; 12],
+    /// Anzahl je Wochentag (Mo = 0) – nur Fotos mit EXIF-Datum
+    pub weekdays: [u64; 7],
+    /// Anzahl je Stunde – nur Fotos mit EXIF-Datum
+    pub hours: [u64; 24],
+    pub cameras: Vec<(String, u64)>,
+    pub lenses: Vec<(String, u64)>,
+    /// Größte Ordner: Pfad, Anzahl, Bytes
+    pub folders: Vec<(String, u64, u64)>,
+    pub first_date: Option<String>,
+    pub last_date: Option<String>,
+    pub busiest_day: Option<(String, u64)>,
+}
+
 pub struct Db {
     conn: Connection,
 }
@@ -261,6 +338,47 @@ const LIKE: &str = " LIKE ? ESCAPE '\\'";
 
 /// SQL-Bedingung für einen Suchbegriff.
 fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
+    if matches!(t.scope, SearchScope::Rating | SearchScope::Label) {
+        sql.push_str(if t.negate { " AND NOT " } else { " AND " });
+        let v = t.value.trim();
+        match t.scope {
+            // sterne:3 = mindestens 3 · sterne:=3 = genau 3 · sterne:0 = unbewertet
+            SearchScope::Rating => {
+                let (exact, num) = match v.strip_prefix('=') {
+                    Some(n) => (true, n),
+                    None => (false, v),
+                };
+                let n = num
+                    .trim_end_matches(['+', '*', '★'])
+                    .parse::<i64>()
+                    .ok()
+                    .or_else(|| {
+                        let stars = num.chars().filter(|c| *c == '*' || *c == '★').count();
+                        (stars > 0).then_some(stars as i64)
+                    });
+                match n {
+                    Some(0) => sql.push_str("(p.rating = 0)"),
+                    Some(n) if exact => {
+                        sql.push_str("(p.rating = ?)");
+                        args.push(Value::Integer(n));
+                    }
+                    Some(n) => {
+                        sql.push_str("(p.rating >= ?)");
+                        args.push(Value::Integer(n));
+                    }
+                    None => sql.push_str("(0 = 1)"),
+                }
+            }
+            _ => match label_from_str(v) {
+                Some(l) => {
+                    sql.push_str("(p.label = ?)");
+                    args.push(Value::Integer(l as i64));
+                }
+                None => sql.push_str("(0 = 1)"),
+            },
+        }
+        return;
+    }
     if t.scope == SearchScope::Date {
         sql.push_str(if t.negate { " AND NOT " } else { " AND " });
         // Bereichsabfrage auf der indizierten Datumsspalte
@@ -290,7 +408,7 @@ fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
         SearchScope::Path => (format!("p.path{LIKE}"), 1),
         SearchScope::Category => (cat, 1),
         SearchScope::Tag => (tag, 1),
-        SearchScope::Date => unreachable!(),
+        SearchScope::Date | SearchScope::Rating | SearchScope::Label => unreachable!(),
         SearchScope::All => (
             format!(
                 "(p.path{LIKE} OR COALESCE(p.camera, ''){LIKE} OR COALESCE(p.lens, ''){LIKE} \
@@ -350,6 +468,19 @@ impl Db {
                 "ALTER TABLE photos ADD COLUMN gps_lat REAL; ALTER TABLE photos ADD COLUMN gps_lon REAL;",
             )?;
         }
+        for (col, ty) in [
+            ("rating", "INTEGER NOT NULL DEFAULT 0"),
+            ("label", "INTEGER NOT NULL DEFAULT 0"),
+            ("phash", "INTEGER"),
+            ("fhash", "INTEGER"),
+        ] {
+            if !cols.iter().any(|c| c == col) {
+                self.conn
+                    .execute_batch(&format!("ALTER TABLE photos ADD COLUMN {col} {ty};"))?;
+            }
+        }
+        self.conn
+            .execute_batch("CREATE INDEX IF NOT EXISTS idx_photos_size ON photos(size);")?;
         if !cols.iter().any(|c| c == "meta_version") {
             self.conn.execute_batch(
                 "ALTER TABLE photos ADD COLUMN meta_version INTEGER NOT NULL DEFAULT 0;",
@@ -476,7 +607,8 @@ impl Db {
                     width = excluded.width, height = excluded.height,
                     orientation = excluded.orientation, lens = excluded.lens,
                     meta_version = excluded.meta_version,
-                    gps_lat = excluded.gps_lat, gps_lon = excluded.gps_lon",
+                    gps_lat = excluded.gps_lat, gps_lon = excluded.gps_lon,
+                    phash = NULL, fhash = NULL",
             )?;
             for p in photos {
                 st.execute(params![
@@ -616,7 +748,7 @@ impl Db {
             let ph = placeholders(chunk.len());
             let mut st = self.conn.prepare(&format!(
                 "SELECT id, root_id, path, dir, name, size, mtime, date, date_exif, camera,
-                        width, height, orientation, lens, gps_lat, gps_lon
+                        width, height, orientation, lens, gps_lat, gps_lon, rating, label
                  FROM photos WHERE id IN ({ph})"
             ))?;
             let rows = st.query_map(params_from_iter(chunk.iter()), |r| {
@@ -639,6 +771,8 @@ impl Db {
                         (Some(a), Some(b)) => Some((a, b)),
                         _ => None,
                     },
+                    rating: r.get(16)?,
+                    label: r.get(17)?,
                     categories: Vec::new(),
                     tags: Vec::new(),
                 })
@@ -718,6 +852,241 @@ impl Db {
             Ok((y.parse::<i32>().unwrap_or(0), r.get::<_, i64>(1)? as u64))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // ------------------------------------------------------- Sterne & Farben
+
+    fn update_many(&mut self, set: &str, value: i64, ids: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for chunk in ids.chunks(CHUNK) {
+            let mut args: Vec<Value> = vec![Value::Integer(value)];
+            args.extend(chunk.iter().map(|i| Value::Integer(*i)));
+            tx.execute(
+                &format!(
+                    "UPDATE photos SET {set} = ? WHERE id IN ({})",
+                    placeholders(chunk.len())
+                ),
+                params_from_iter(args.iter()),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Sterne 0–5 setzen.
+    pub fn set_rating(&mut self, ids: &[i64], rating: u8) -> Result<()> {
+        self.update_many("rating", rating.min(5) as i64, ids)
+    }
+
+    /// Farbmarke 0–5 setzen (0 = keine).
+    pub fn set_label(&mut self, ids: &[i64], label: u8) -> Result<()> {
+        self.update_many("label", label.min(5) as i64, ids)
+    }
+
+    // ------------------------------------------------------- Duplikate
+
+    /// Fotos, deren Dateigröße mehrfach vorkommt – nur sie können identisch sein.
+    /// (id, Pfad, Größe, gespeicherter Inhalts-Hash)
+    pub fn same_size_files(&self) -> Result<Vec<SizeRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, path, size, fhash FROM photos
+             WHERE size IN (SELECT size FROM photos GROUP BY size HAVING COUNT(*) > 1)
+             ORDER BY size, id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64, r.get(3)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_fhashes(&mut self, hashes: &[(i64, u64)]) -> Result<()> {
+        self.set_hashes("fhash", hashes)
+    }
+
+    pub fn set_phashes(&mut self, hashes: &[(i64, u64)]) -> Result<()> {
+        self.set_hashes("phash", hashes)
+    }
+
+    fn set_hashes(&mut self, col: &str, hashes: &[(i64, u64)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut st =
+                tx.prepare_cached(&format!("UPDATE photos SET {col} = ?1 WHERE id = ?2"))?;
+            for (id, h) in hashes {
+                st.execute(params![*h as i64, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Verwirft alle Bild-Fingerabdrücke (nach einer Änderung des Verfahrens).
+    pub fn reset_phashes(&self) -> Result<()> {
+        self.conn.execute("UPDATE photos SET phash = NULL", [])?;
+        Ok(())
+    }
+
+    /// (id, Pfad, Größe, mtime, Bild-Hash) aller Fotos – für die Ähnlichkeitssuche.
+    pub fn phash_rows(&self) -> Result<Vec<HashRow>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, path, size, mtime, phash FROM photos ORDER BY id")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, i64>(2)? as u64,
+                r.get(3)?,
+                r.get(4)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // ------------------------------------------------------- Beobachtung
+
+    /// Entfernt eine Datei bzw. alles unterhalb eines Ordners aus dem Index.
+    pub fn delete_path(&mut self, path: &str) -> Result<usize> {
+        // Trenner mit escapen – unter Windows ist er selbst das Escape-Zeichen
+        let prefix = format!(
+            "{}%",
+            escape_like(&format!(
+                "{}{}",
+                path.trim_end_matches(['/', '\\']),
+                std::path::MAIN_SEPARATOR
+            ))
+        );
+        let n = self.conn.execute(
+            "DELETE FROM photos WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'",
+            params![path, prefix],
+        )?;
+        Ok(n)
+    }
+
+    pub fn index_entry(&self, path: &str) -> Result<Option<IndexEntry>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, size, mtime, meta_version FROM photos WHERE path = ?1",
+                [path],
+                |r| {
+                    Ok(IndexEntry {
+                        id: r.get(0)?,
+                        size: r.get::<_, i64>(1)? as u64,
+                        mtime: r.get(2)?,
+                        meta_version: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    // ------------------------------------------------------- Statistik
+
+    pub fn detailed_stats(&self) -> Result<DetailedStats> {
+        let mut s = DetailedStats::default();
+        let one = |sql: &str| -> Result<u64> {
+            Ok(self.conn.query_row(sql, [], |r| r.get::<_, i64>(0))? as u64)
+        };
+        s.photos = one("SELECT COUNT(*) FROM photos")?;
+        s.bytes = one("SELECT COALESCE(SUM(size), 0) FROM photos")?;
+        s.with_exif_date = one("SELECT COALESCE(SUM(date_exif), 0) FROM photos")?;
+        s.with_gps = one("SELECT COUNT(*) FROM photos WHERE gps_lat IS NOT NULL")?;
+        s.with_camera =
+            one("SELECT COUNT(*) FROM photos WHERE camera IS NOT NULL AND camera <> ''")?;
+        s.categorized = one("SELECT COUNT(DISTINCT photo_id) FROM photo_categories")?;
+        s.tagged = one("SELECT COUNT(DISTINCT photo_id) FROM photo_tags")?;
+        let pairs = |sql: &str| -> Result<Vec<(i64, u64)>> {
+            let mut st = self.conn.prepare(sql)?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64))
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        for (k, n) in pairs("SELECT rating, COUNT(*) FROM photos GROUP BY rating")? {
+            s.rating_counts[k.clamp(0, 5) as usize] += n;
+        }
+        for (k, n) in pairs("SELECT label, COUNT(*) FROM photos GROUP BY label")? {
+            s.label_counts[k.clamp(0, 5) as usize] += n;
+        }
+        for (k, n) in
+            pairs("SELECT CAST(substr(date, 6, 2) AS INTEGER), COUNT(*) FROM photos GROUP BY 1")?
+        {
+            if (1..=12).contains(&k) {
+                s.months[k as usize - 1] += n;
+            }
+        }
+        // strftime('%w'): 0 = Sonntag
+        for (k, n) in pairs(
+            "SELECT CAST(strftime('%w', substr(date, 1, 10)) AS INTEGER), COUNT(*) FROM photos
+             WHERE date_exif = 1 GROUP BY 1",
+        )? {
+            if (0..7).contains(&k) {
+                s.weekdays[((k + 6) % 7) as usize] += n;
+            }
+        }
+        for (k, n) in pairs(
+            "SELECT CAST(substr(date, 12, 2) AS INTEGER), COUNT(*) FROM photos WHERE date_exif = 1 GROUP BY 1",
+        )? {
+            if (0..24).contains(&k) {
+                s.hours[k as usize] += n;
+            }
+        }
+        // Dateiendung: Teil nach dem letzten Punkt
+        let mut st = self.conn.prepare(
+            "SELECT lower(replace(name, rtrim(name, replace(name, '.', '')), '')) AS ext,
+                    COUNT(*), SUM(size)
+             FROM photos GROUP BY ext ORDER BY 2 DESC",
+        )?;
+        s.extensions = st
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, i64>(2)? as u64,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut st = self.conn.prepare(
+            "SELECT dir, COUNT(*), SUM(size) FROM photos GROUP BY dir ORDER BY 2 DESC LIMIT 8",
+        )?;
+        s.folders = st
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, i64>(2)? as u64,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        s.years = self.years()?;
+        s.cameras = self
+            .facet_values(Facet::Camera)?
+            .into_iter()
+            .take(8)
+            .collect();
+        s.lenses = self
+            .facet_values(Facet::Lens)?
+            .into_iter()
+            .take(8)
+            .collect();
+        let (first, last): (Option<String>, Option<String>) = self.conn.query_row(
+            "SELECT MIN(date), MAX(date) FROM photos WHERE date_exif = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        s.first_date = first;
+        s.last_date = last;
+        s.busiest_day = self
+            .conn
+            .query_row(
+                "SELECT substr(date, 1, 10) AS d, COUNT(*) FROM photos WHERE date_exif = 1
+                 GROUP BY d ORDER BY 2 DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)),
+            )
+            .optional()?;
+        Ok(s)
     }
 
     /// Anzahl Fotos je Aufnahmetag (YYYY-MM-DD), aufsteigend – für den Kalender.
@@ -1273,6 +1642,31 @@ mod tests {
                 ("2021-07-01".into(), 1)
             ]
         );
+    }
+
+    #[test]
+    fn ratings_labels_stats() {
+        let (mut db, _) = setup();
+        let all = db.query_ids(&Filter::default()).unwrap();
+        db.set_rating(&all[..2], 4).unwrap();
+        db.set_rating(&all[2..], 2).unwrap();
+        db.set_label(&all[..1], 1).unwrap();
+        assert_eq!(q(&db, "sterne:3"), 2);
+        assert_eq!(q(&db, "sterne:=2"), 1);
+        assert_eq!(q(&db, "sterne:****"), 2);
+        assert_eq!(q(&db, "sterne:0"), 0);
+        assert_eq!(q(&db, "farbe:rot"), 1);
+        assert_eq!(q(&db, "farbe:keine"), 2);
+        assert_eq!(q(&db, "-farbe:rot sterne:4"), 1);
+        assert_eq!(label_from_str("Grün"), Some(3));
+        assert_eq!(label_from_str("blue"), Some(4));
+        assert_eq!(db.get_photos(&all[..1]).unwrap()[0].rating, 4);
+        let s = db.detailed_stats().unwrap();
+        assert_eq!(s.photos, 3);
+        assert_eq!(s.rating_counts[4], 2);
+        assert_eq!(s.label_counts[1], 1);
+        assert_eq!(s.extensions[0].0, "jpg");
+        assert_eq!(s.months[5] + s.months[6] + s.months[0], 3);
     }
 
     #[test]

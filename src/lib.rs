@@ -4,12 +4,14 @@
 //!
 //! * [`db`]        – SQLite-Index (WAL) mit Fotos, Ordnern und Kategorien
 //! * [`scanner`]   – paralleler, inkrementeller Verzeichnis-Scan
+//! * [`duplicates`] – identische und ähnliche Fotos finden
 //! * [`exifinfo`]  – EXIF-Auswertung (Datum, Kamera, Ausrichtung, eingebettete Vorschauen)
 //! * [`thumbs`]    – Thumbnail-Erzeugung und persistenter Thumbnail-Cache
 //! * [`export`]    – Kategorien als Ordnerstruktur exportieren (kopieren / verschieben)
 //! * [`library`]   – Speicherorte von Datenbank und Cache
 
 pub mod db;
+pub mod duplicates;
 pub mod exifinfo;
 pub mod export;
 pub mod library;

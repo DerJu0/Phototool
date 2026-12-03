@@ -21,10 +21,14 @@ pub enum SearchScope {
     Path,
     /// Aufnahmedatum: Tag, Monat, Jahr oder Zeitraum
     Date,
+    /// Mindestanzahl Sterne (`sterne:3`, genau: `sterne:=3`)
+    Rating,
+    /// Farbmarke (`farbe:rot`)
+    Label,
 }
 
 impl SearchScope {
-    pub const ALL: [SearchScope; 8] = [
+    pub const ALL: [SearchScope; 10] = [
         SearchScope::All,
         SearchScope::Name,
         SearchScope::Camera,
@@ -33,6 +37,8 @@ impl SearchScope {
         SearchScope::Tag,
         SearchScope::Path,
         SearchScope::Date,
+        SearchScope::Rating,
+        SearchScope::Label,
     ];
 
     pub fn label(self) -> &'static str {
@@ -45,6 +51,8 @@ impl SearchScope {
             SearchScope::Tag => "Tag",
             SearchScope::Path => "Pfad",
             SearchScope::Date => "Datum",
+            SearchScope::Rating => "Sterne",
+            SearchScope::Label => "Farbe",
         }
     }
 
@@ -59,6 +67,8 @@ impl SearchScope {
             SearchScope::Tag => "tag",
             SearchScope::Path => "pfad",
             SearchScope::Date => "datum",
+            SearchScope::Rating => "sterne",
+            SearchScope::Label => "farbe",
         }
     }
 
@@ -72,6 +82,8 @@ impl SearchScope {
             "tag" | "tags" => SearchScope::Tag,
             "pfad" | "path" | "ordner" | "folder" => SearchScope::Path,
             "datum" | "date" | "am" | "zeitraum" => SearchScope::Date,
+            "sterne" | "stern" | "stars" | "rating" | "bewertung" => SearchScope::Rating,
+            "farbe" | "color" | "label" | "farbmarke" => SearchScope::Label,
             _ => return None,
         })
     }

@@ -354,6 +354,114 @@ pub fn signal_line(p: &Painter, left: f32, right: f32, y: f32, base: Color32) {
 
 // ------------------------------------------------------------------ Widgets
 
+/// Fünfzackiger Stern (aus konvexen Dreiecken, damit er sauber gefüllt wird).
+pub fn star(p: &Painter, c: egui::Pos2, r: f32, fill: Color32) {
+    let pts: Vec<egui::Pos2> = (0..10)
+        .map(|i| {
+            let a = std::f32::consts::PI * (i as f32) / 5.0 - std::f32::consts::FRAC_PI_2;
+            let rr = if i % 2 == 0 { r } else { r * 0.45 };
+            c + vec2(a.cos() * rr, a.sin() * rr)
+        })
+        .collect();
+    for i in 0..10 {
+        p.add(egui::Shape::convex_polygon(
+            vec![c, pts[i], pts[(i + 1) % 10]],
+            fill,
+            Stroke::NONE,
+        ));
+    }
+}
+
+/// Fünf Sterne nebeneinander (nur Anzeige), z. B. auf Kacheln.
+pub fn stars(p: &Painter, left_center: egui::Pos2, r: f32, rating: u8, on: Color32, off: Color32) {
+    for i in 0..5u8 {
+        let c = left_center + vec2(r + i as f32 * (r * 2.2), 0.0);
+        star(p, c, r, if i < rating { on } else { off });
+    }
+}
+
+/// Klickbare Sternebewertung. Liefert die angeklickte Bewertung
+/// (erneuter Klick auf dieselbe Zahl = 0 Sterne).
+pub fn star_rating(ui: &mut Ui, current: Option<u8>) -> Option<u8> {
+    let r = 9.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(5.0 * r * 2.4, r * 2.4), Sense::click());
+    let v = ui.visuals().clone();
+    let hover_n = resp
+        .hover_pos()
+        .map(|p| (((p.x - rect.left()) / (r * 2.4)).floor() as u8 + 1).min(5));
+    let shown = hover_n.or(current).unwrap_or(0);
+    for i in 0..5u8 {
+        let c = rect.left_center() + vec2(r * 1.2 + i as f32 * r * 2.4, 0.0);
+        let col = if i < shown { accent() } else { line(&v) };
+        star(ui.painter(), c, r, col);
+    }
+    if resp.clicked() {
+        let n = hover_n.unwrap_or(0);
+        return Some(if current == Some(n) { 0 } else { n });
+    }
+    None
+}
+
+/// Farbmarken-Auswahl (keine + 5 Farben). Liefert die angeklickte Marke.
+pub fn label_picker(ui: &mut Ui, current: Option<u8>) -> Option<u8> {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for l in 0..=5u8 {
+            let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+            let v = ui.visuals();
+            let p = ui.painter();
+            if l == 0 {
+                p.rect_stroke(
+                    r.shrink(2.0),
+                    0.0,
+                    Stroke::new(1.0_f32, v.weak_text_color()),
+                    egui::StrokeKind::Inside,
+                );
+                p.line_segment(
+                    [r.shrink(4.0).left_bottom(), r.shrink(4.0).right_top()],
+                    Stroke::new(1.0_f32, v.weak_text_color()),
+                );
+            } else {
+                p.rect_filled(r.shrink(2.0), 0.0, label_color(l));
+            }
+            if current == Some(l) {
+                p.rect_stroke(
+                    r,
+                    0.0,
+                    Stroke::new(2.0_f32, v.strong_text_color()),
+                    egui::StrokeKind::Inside,
+                );
+            } else if resp.hovered() {
+                p.rect_stroke(
+                    r,
+                    0.0,
+                    Stroke::new(1.0_f32, v.strong_text_color()),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let name = phototool::db::LABELS
+                .iter()
+                .find(|x| x.0 == l)
+                .map(|x| x.1)
+                .unwrap_or("Keine");
+            if resp.on_hover_text(name).clicked() {
+                out = Some(l);
+            }
+        }
+    });
+    out
+}
+
+/// Farbe einer Farbmarke (1–5).
+pub fn label_color(l: u8) -> Color32 {
+    phototool::db::LABELS
+        .iter()
+        .find(|x| x.0 == l)
+        .map(|x| Color32::from_rgb(x.2[0], x.2[1], x.2[2]))
+        .unwrap_or(Color32::TRANSPARENT)
+}
+
 /// Menü-Knopf mit drei waagerechten Strichen (☰).
 pub fn hamburger(ui: &mut Ui) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 30.0), Sense::click());

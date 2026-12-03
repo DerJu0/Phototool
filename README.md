@@ -10,6 +10,10 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach jeder Zuweisung springt die Auswahl zum nächsten Foto.
 * **Tags:** Freie Schlagwörter wie „Natur“, „Oma“ oder „Sonnenuntergang“, beliebig viele pro Foto, mit Vorschlägen beim Tippen.
 * **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie, Tag, Dateiname, Pfad und Aufnahmedatum (`01.01.2026`, Monat, Jahr, Zeitraum), kombinierbar und mit Ausschluss (`kamera:sony #natur -tag:privat`).
+* **Duplikate finden:** bit-identische Dateien und ähnliche Bilder (verkleinert, neu gespeichert, leicht bearbeitet); pro Gruppe das beste behalten, den Rest in den Papierkorb, verschieben oder taggen.
+* **Sterne, Farbmarken, Vergleich:** 0–5 Sterne (`Strg+Zahl`), fünf Farbmarken (`Alt+Zahl`), 2–4 Fotos nebeneinander vergleichen (`C`).
+* **Automatische Beobachtung:** neue, geänderte und gelöschte Fotos werden sofort übernommen – ohne Neuscan.
+* **Statistiken:** Kennzahlen und Diagramme zur Bibliothek (⚙ → Statistiken).
 * **Kalender:** Monatsansicht in der Seitenleiste, Tage mit Fotos sind gelb hinterlegt; ein Klick zeigt die Fotos dieses Tages.
 * **Karte:** zeigt anhand der GPS-Daten, wo wie viele Fotos aufgenommen wurden; ein Klick auf einen Punkt zeigt genau diese Fotos.
 * **Wie im Explorer:** Mehrfachauswahl mit Umschalt/Strg, Rechtsklick-Menü mit Bild-Infos und ein Eigenschaften-Fenster mit allen EXIF-Details.
@@ -52,6 +56,30 @@ Ein **Rechtsklick** auf ein Foto zeigt Dateityp, Größe, Auflösung, Aufnahmeda
 ### Auswahl in einen Ordner kopieren
 
 Markierte Fotos lassen sich gemeinsam in einen beliebigen Ordner kopieren: in der gelben Auswahlleiste auf **📤 Kopieren …**, per Rechtsklick → **In Ordner kopieren …** oder mit `Strg + Umschalt + C`. Nach der Ordnerwahl zeigt ein Dialog Ziel und Anzahl; optional entstehen Unterordner pro Jahr. Die Originale bleiben unverändert, gleichnamige Dateien im Ziel werden nie überschrieben (stattdessen `name_1.jpg`). **📦 Verschieben …** verschiebt die Dateien stattdessen und nimmt den Zielordner in die Bibliothek auf, damit Kategorien und Tags erhalten bleiben.
+
+### Sterne, Farbmarken und Vergleich
+
+* **Sterne:** `Strg + 1` … `Strg + 5` vergeben 1–5 Sterne, `Strg + 0` entfernt sie – für die Auswahl bzw. das aktuelle Foto. Alternativ im Info-Bereich auf die Sterne klicken oder per Rechtsklick → Bewertung. Auf den Kacheln erscheinen die Sterne unten rechts.
+* **Farbmarken:** `Alt + 1` … `Alt + 5` = Rot, Gelb, Grün, Blau, Violett, `Alt + 0` entfernt die Marke. Auf den Kacheln als farbiger Streifen am oberen Rand.
+* **Filtern:** In der Seitenleiste unter BEWERTUNG „≥ 3★“ usw. bzw. eine Farbe anklicken – oder suchen: `sterne:4` (mindestens 4), `sterne:=5` (genau 5), `sterne:0` (unbewertet), `farbe:rot`.
+* **Vergleichen:** 2–4 Fotos auswählen und `C` drücken (oder „⇆ Vergleichen“ in der Auswahlleiste). Die Fotos erscheinen nebeneinander in großer Vorschau mit Auflösung, Größe, Datum, Sternen und Farbe. `←`/`→` oder Klick wählt das Fokusfoto; Sterne, Farben, Kategorien und Tags wirken auf dieses. `✖` nimmt ein Foto aus dem Vergleich, `Esc` beendet ihn.
+
+### Duplikate
+
+Über **⧉ Duplikate** in der Werkzeugleiste:
+
+* **Identisch:** Nur Dateien, deren Größe mehrfach vorkommt, werden gelesen und gehasht (xxh3) – bei mehreren TB ein Bruchteil des Bestands. Hashes werden gespeichert; ein zweiter Lauf ist fast sofort fertig.
+* **Ähnlich:** Ein 64-Bit-Bild-Fingerabdruck (dHash) aus dem Thumbnail findet verkleinerte, neu komprimierte oder leicht bearbeitete Kopien. Die Toleranz (0–8) bestimmt, wie stark sich Bilder unterscheiden dürfen. Verglichen wird über einen Mehrfach-Index, nicht „jedes mit jedem“ – auch Millionen Fotos sind in Sekunden durch. Bilder mit sehr feinen, regelmäßigen Mustern (z. B. Gitter, Stoffe) werden nach starkem Verkleinern nicht immer erkannt.
+* **Ergebnis:** Pro Gruppe ist das beste Foto (höchste Auflösung, dann größte Datei, dann ältestes Datum) als **BEHALTEN** markiert, die übrigen als **ENTFERNEN**. Ein Klick auf ein anderes Foto ändert die Wahl. Danach: **In Papierkorb** (nur lokale Festplatten; Netz- und Wechsellaufwerke werden übersprungen, damit nichts endgültig gelöscht wird), **verschieben**, als **#Duplikat taggen** oder **im Raster auswählen**.
+* Kommandozeile: `phototool duplicates` (`--exact-only`, `--distance 0–8`).
+
+### Automatische Beobachtung
+
+Phototool beobachtet die Fotoordner im Hintergrund (Standard: an, abschaltbar unter ⚙). Neue, geänderte, gelöschte und verschobene Fotos werden nach einer kurzen Ruhepause von 2 Sekunden übernommen – ohne kompletten Neuscan. In der Statusleiste zeigt `◉ LIVE`, dass die Beobachtung aktiv ist. Getrennte Laufwerke werden übersprungen; bei manchen Netzlaufwerken liefert Windows keine Änderungsmeldungen – dort hilft weiterhin „Alle scannen“.
+
+### Statistiken
+
+⚙ → **📊 Statistiken …** zeigt Kennzahlen (Anzahl, Speicher, Zeitraum, Anteil mit EXIF-Datum, Standort, Kamera, Kategorie, Tag, Bewertung) und Diagramme: Fotos pro Jahr, Monat, Wochentag und Tageszeit, Kameras, Objektive, Dateitypen, Sterne, Farbmarken und die größten Ordner.
 
 ### Kalender
 
@@ -115,6 +143,9 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 | `M` | Zwischen Fotos und Karte wechseln |
 | `Strg + B` | Seitenleiste ein-/ausklappen |
 | `Alt + Enter` | Eigenschaften |
+| `Strg + 0–5` | Sterne |
+| `Alt + 0–5` | Farbmarke |
+| `C` | Auswahl vergleichen (2–4 Fotos) |
 | `Strg + Umschalt + C` | Auswahl in Ordner kopieren |
 | Rechtsklick | Infos und Aktionen zum Foto bzw. zur Auswahl |
 | F1 | Tastenkürzel und Such-Syntax |
@@ -140,6 +171,7 @@ phototool export -c Urlaub -t E:\Sortiert          # Kategorie kopieren
 phototool export -c Urlaub -t E:\Sortiert --move   # Kategorie verschieben
 phototool export --tag Natur -t E:\Sortiert        # Tag exportieren
 phototool copy "#natur kamera:sony" --to E:\Auswahl   # Suchtreffer kopieren (--move, --by-year)
+phototool duplicates                              # Duplikate auflisten (--exact-only, --distance N)
 ```
 
 Mit `--library <ORDNER>` oder der Umgebungsvariable `PHOTOTOOL_LIBRARY` liegen Datenbank und Cache an einem anderen Ort.
@@ -184,9 +216,14 @@ src/
 │   ├── menus.rs   Rechtsklick-Menü und Aktionsleiste für Mehrfachauswahl
 │   ├── props.rs   Eigenschaften-Fenster (Allgemein / Details)
 │   ├── map.rs     Weltkarte: OSM-Kacheln mit Disk-Cache, Foto-Cluster
+│   ├── compare.rs Vergleichsansicht (2–4 Fotos)
+│   ├── dups.rs    Duplikat-Ansicht
+│   ├── stats.rs   Statistik-Fenster
+│   ├── watch.rs   Ordner-Beobachtung (notify)
 │   ├── theme.rs   Dunkles/helles Design, Chips, Navigationszeilen, Toasts
 │   └── loader.rs  Thread-Pool für Thumbnails/Vorschauen mit „nur Sichtbares“-Warteschlange
-├── db.rs          SQLite-Index (WAL), Filterabfragen, Kategorien, Tags, Einstellungen
+├── db.rs          SQLite-Index (WAL), Filter, Kategorien, Tags, Sterne, Farben, Statistik
+├── duplicates.rs  Identische (xxh3) und ähnliche (dHash, Mehrfach-Index) Fotos
 ├── search.rs      Such-Syntax (kamera:, objektiv:, kategorie:, tag:, name:, pfad:, -Ausschluss)
 ├── scanner.rs     Paralleler, inkrementeller Scan (jwalk + rayon)
 ├── exifinfo.rs    EXIF: Datum, Kamera, Objektiv, GPS, Ausrichtung, Detail-Eigenschaften, Vorschauen

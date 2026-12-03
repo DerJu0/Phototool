@@ -10,9 +10,12 @@ use eframe::egui::{
 use phototool::search;
 use phototool::util::{human_bytes, sanitize_filename};
 
-const HOTKEY_HELP: [(&str, &str); 14] = [
+const HOTKEY_HELP: [(&str, &str); 17] = [
     ("1 – 9", "Kategorie umschalten"),
     ("0", "Alle Kategorien entfernen"),
+    ("Strg + 0 – 5", "Sterne vergeben"),
+    ("Alt + 0 – 5", "Farbmarke (Rot, Gelb, Grün, Blau, Violett)"),
+    ("C", "Auswahl vergleichen (2–4 Fotos)"),
     ("T", "Tag hinzufügen"),
     ("Strg + F  oder  /", "Suchen"),
     ("I", "Info-Bereich ein/aus"),
@@ -101,7 +104,20 @@ impl App {
                                 self.auto_advance = aa;
                                 self.save_setting("auto_advance", if aa { "1" } else { "0" });
                             }
+                            let mut watch = self.watcher.enabled();
+                            if ui
+                                .checkbox(&mut watch, "Ordner automatisch beobachten")
+                                .on_hover_text("Neue, geänderte und gelöschte Fotos werden sofort übernommen – ohne Neuscan")
+                                .changed()
+                            {
+                                self.watcher.set_enabled(watch);
+                                self.save_setting("watch", if watch { "1" } else { "0" });
+                            }
                             ui.separator();
+                            if ui.button("📊 Statistiken …").clicked() {
+                                actions.push(Action::OpenStats);
+                                ui.close_menu();
+                            }
                             if ui.button("⌨ Tastenkürzel & Suche (F1)").clicked() {
                                 self.show_help = true;
                                 ui.close_menu();
@@ -159,7 +175,16 @@ impl App {
                             }));
                         }
                         ui.add_space(10.0);
-                        let map_on = self.view == ViewMode::Map && self.preview.is_none();
+                        let plain = self.preview.is_none() && self.compare.is_none();
+                        let map_on = self.view == ViewMode::Map && plain;
+                        let dup_on = self.view == ViewMode::Duplicates && plain;
+                        if ui
+                            .selectable_label(dup_on, "⧉ Duplikate")
+                            .on_hover_text("Identische und ähnliche Fotos finden")
+                            .clicked()
+                        {
+                            actions.push(Action::SetView(ViewMode::Duplicates));
+                        }
                         if ui
                             .selectable_label(map_on, "🌍 Karte")
                             .on_hover_text("Aufnahmeorte auf der Karte (M)")
@@ -168,14 +193,13 @@ impl App {
                             actions.push(Action::SetView(ViewMode::Map));
                         }
                         if ui
-                            .selectable_label(!map_on, "🖼 Fotos")
+                            .selectable_label(!map_on && !dup_on, "🖼 Fotos")
                             .on_hover_text("Fotoraster (M wechselt)")
                             .clicked()
                         {
                             actions.push(Action::SetView(ViewMode::Grid));
-                            if self.preview.is_some() {
-                                self.preview = None;
-                            }
+                            self.preview = None;
+                            self.compare = None;
                         }
                         self.toolbar_right_w = ui.min_rect().width();
                     });
@@ -588,6 +612,24 @@ impl App {
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("■ SYS").monospace().size(10.5).color(theme::accent()));
+                let n = self.watcher.active();
+                if n > 0 {
+                    let pend = self.watcher.pending();
+                    let text = if pend > 0 { format!("◉ LIVE · {pend} …") } else { "◉ LIVE".into() };
+                    ui.label(RichText::new(text).monospace().size(10.5).color(theme::accent()))
+                        .on_hover_text(format!("{n} Ordner werden beobachtet – Änderungen werden automatisch übernommen"));
+                } else if !self.watcher.enabled() {
+                    ui.label(RichText::new("○ BEOBACHTUNG AUS").monospace().size(10.5))
+                        .on_hover_text("Einschalten unter ⚙ → Ordner automatisch beobachten");
+                }
+                if !self.watcher.failed.is_empty() {
+                    ui.label(RichText::new(format!("⚠ {} nicht beobachtbar", self.watcher.failed.len())).monospace().size(10.5))
+                        .on_hover_text(self.watcher.failed.join("\n"));
+                }
+                if let Some((label, _)) = &self.bg_job {
+                    ui.spinner();
+                    ui.label(RichText::new(label).size(12.0));
+                }
                 if let Some(job) = &self.scan {
                     let p = &job.progress;
                     let root = p.current_root.lock().map(|s| root_label(&s)).unwrap_or_default();
@@ -687,6 +729,7 @@ impl App {
                         self.side_library(ui, actions);
                         self.side_categories(ui, actions);
                         self.side_tags(ui, actions);
+                        self.side_rating(ui, actions);
                         self.side_calendar(ui, actions);
                         self.side_roots(ui, actions);
                         self.side_years(ui, actions);
@@ -911,6 +954,108 @@ impl App {
                         ui.close_menu();
                     }
                 });
+            }
+        });
+    }
+
+    /// Filter nach Sternen und Farbmarke (setzt Suchbegriffe sterne:/farbe:).
+    fn side_rating(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        section(ui, "Bewertung");
+        let terms = search::parse(&self.filter.query, self.filter.scope);
+        let cur_r = terms
+            .iter()
+            .find(|t| t.scope == SearchScope::Rating && !t.negate)
+            .map(|t| t.value.clone());
+        let cur_l = terms
+            .iter()
+            .find(|t| t.scope == SearchScope::Label && !t.negate)
+            .and_then(|t| phototool::db::label_from_str(&t.value));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let v = ui.visuals().clone();
+            for n in 1..=5u8 {
+                let active = cur_r.as_deref() == Some(&n.to_string());
+                let (r, resp) = ui.allocate_exact_size(vec2(36.0, 22.0), Sense::click());
+                let p = ui.painter();
+                let (bg, fg) = if active {
+                    theme::selected_colors(&v)
+                } else {
+                    (v.widgets.inactive.weak_bg_fill, v.text_color())
+                };
+                p.rect_filled(r, 0.0, bg);
+                if resp.hovered() {
+                    p.rect_stroke(
+                        r,
+                        0.0,
+                        Stroke::new(1.0_f32, v.strong_text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                p.text(
+                    r.left_center() + vec2(5.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    if n == 5 { "5" } else { "≥" },
+                    FontId::monospace(10.0),
+                    fg,
+                );
+                if n < 5 {
+                    p.text(
+                        r.left_center() + vec2(13.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        n.to_string(),
+                        FontId::monospace(10.0),
+                        fg,
+                    );
+                }
+                theme::star(p, r.right_center() - vec2(10.0, 0.0), 6.5, theme::accent());
+                let tip = if n == 5 {
+                    "Nur 5 Sterne".to_string()
+                } else {
+                    format!("Mindestens {n} Sterne")
+                };
+                if resp.on_hover_text(tip).clicked() {
+                    let value = if n == 5 {
+                        "=5".to_string()
+                    } else {
+                        n.to_string()
+                    };
+                    let same = cur_r.as_deref() == Some(value.as_str())
+                        || (n == 5 && cur_r.as_deref() == Some("=5"));
+                    actions.push(Action::SetScopeTerm(
+                        SearchScope::Rating,
+                        (!same).then_some(value),
+                    ));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (l, name, _) in phototool::db::LABELS {
+                let (r, resp) = ui.allocate_exact_size(vec2(36.0, 16.0), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(r, 0.0, theme::label_color(l));
+                if cur_l == Some(l) {
+                    p.rect_stroke(
+                        r,
+                        0.0,
+                        Stroke::new(2.5_f32, ui.visuals().strong_text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                } else if resp.hovered() {
+                    p.rect_stroke(
+                        r,
+                        0.0,
+                        Stroke::new(1.0_f32, ui.visuals().strong_text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if resp.on_hover_text(format!("Farbmarke {name}")).clicked() {
+                    let same = cur_l == Some(l);
+                    actions.push(Action::SetScopeTerm(
+                        SearchScope::Label,
+                        (!same).then(|| name.to_lowercase()),
+                    ));
+                }
             }
         });
     }
@@ -1164,6 +1309,27 @@ impl App {
                 );
             }
         }
+
+        // ---- Bewertung & Farbmarke
+        section(ui, "Bewertung");
+        let same = |f: &dyn Fn(&Photo) -> u8| -> Option<u8> {
+            let first = metas.first().map(|m| f(m))?;
+            metas.iter().all(|m| f(m) == first).then_some(first)
+        };
+        let cur_rating = same(&|m: &Photo| m.rating);
+        let cur_label = same(&|m: &Photo| m.label);
+        ui.horizontal(|ui| {
+            if let Some(r) = theme::star_rating(ui, cur_rating) {
+                actions.push(Action::SetRating(r));
+            }
+            ui.label(RichText::new("STRG+0–5").monospace().size(9.5).weak());
+        });
+        ui.horizontal(|ui| {
+            if let Some(l) = theme::label_picker(ui, cur_label) {
+                actions.push(Action::SetLabel(l));
+            }
+            ui.label(RichText::new("ALT+0–5").monospace().size(9.5).weak());
+        });
 
         // ---- Kategorien
         section(ui, "Kategorien");
@@ -1451,6 +1617,36 @@ impl App {
                 }
             }
             if let Some(m) = meta {
+                // Farbmarke: Streifen am oberen Rand
+                if m.label > 0 {
+                    painter.rect_filled(
+                        Rect::from_min_size(rect.min, vec2(rect.width(), 5.0)),
+                        0.0,
+                        theme::label_color(m.label),
+                    );
+                }
+                // Sterne unten rechts
+                if m.rating > 0 {
+                    let r = 5.5;
+                    let w = 5.0 * r * 2.2 + 8.0;
+                    let pill = Rect::from_min_size(
+                        pos2(rect.right() - w - 6.0, dots_y - 8.0),
+                        vec2(w, 16.0),
+                    );
+                    painter.rect_filled(
+                        pill,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(12, 12, 14, 200),
+                    );
+                    theme::stars(
+                        &painter,
+                        pill.left_center() + vec2(4.0, 0.0),
+                        r,
+                        m.rating,
+                        theme::accent(),
+                        Color32::from_gray(80),
+                    );
+                }
                 // Kategorie-Marker: kleine Quadrate unten links
                 let mut x = rect.left() + 8.0;
                 for cid in &m.categories {
@@ -1791,6 +1987,21 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_max_width(460.0);
                 match &mut c {
+                    Confirm::Trash { ids, bytes } => {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} Fotos ({}) in den Papierkorb verschieben?",
+                                fmt_count(ids.len() as u64),
+                                human_bytes(*bytes)
+                            ))
+                            .strong(),
+                        );
+                        ui.label("Die Dateien landen im Papierkorb von Windows und lassen sich dort wiederherstellen. Kategorien, Tags und Bewertungen dieser Fotos werden aus der Bibliothek entfernt.");
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "Auf Netzlaufwerken gibt es oft keinen Papierkorb – solche Dateien werden nicht gelöscht, sondern übersprungen.",
+                        );
+                    }
                     Confirm::RemoveRoot { path, .. } => {
                         ui.label(RichText::new(format!("Ordner „{path}“ aus der Bibliothek entfernen?")).strong());
                         ui.label("Die Dateien bleiben unangetastet, aber Kategorien und Tags dieser Fotos gehen verloren.");
@@ -1870,6 +2081,8 @@ impl App {
                         ("01.01.2026  oder  2026-01-01", "Genauer Tag"),
                         ("03.2026  ·  datum:2026", "Ganzer Monat bzw. ganzes Jahr"),
                         ("01.06.2025..15.06.2025", "Zeitraum"),
+                        ("sterne:4  ·  sterne:=5", "Mindestens 4 / genau 5 Sterne"),
+                        ("farbe:rot", "Farbmarke"),
                         ("-tag:privat", "Ausschließen"),
                     ] {
                         ui.label(RichText::new(k).monospace());
