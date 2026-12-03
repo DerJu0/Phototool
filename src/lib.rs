@@ -9,6 +9,7 @@
 //! * [`thumbs`]    – Thumbnail-Erzeugung und persistenter Thumbnail-Cache
 //! * [`export`]    – Kategorien als Ordnerstruktur exportieren (kopieren / verschieben)
 //! * [`library`]   – Speicherorte von Datenbank und Cache
+//! * [`update`]    – Update-Hinweis (neuestes Release auf GitHub)
 
 pub mod db;
 pub mod duplicates;
@@ -18,4 +19,5 @@ pub mod library;
 pub mod scanner;
 pub mod search;
 pub mod thumbs;
+pub mod update;
 pub mod util;

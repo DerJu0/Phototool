@@ -6,6 +6,8 @@ rust-version = "1.82"
 description = "Schnelles Foto-Kategorisierungs-Tool für sehr große Fotoordner (Multi-TB)"
 license = "MIT"
 readme = "README.md"
+# Auch Quelle für den Update-Hinweis (neuestes GitHub-Release)
+repository = "https://github.com/DerJu0/Phototool"
 keywords = ["photo", "categorize", "exif", "thumbnails", "egui"]
 categories = ["multimedia::images", "gui"]
 

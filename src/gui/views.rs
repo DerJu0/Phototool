@@ -207,6 +207,8 @@ impl App {
                                 self.show_help = true;
                                 ui.close_menu();
                             }
+                            ui.separator();
+                            self.update_settings(ui);
                         })
                         .response
                         .on_hover_text("Einstellungen");
@@ -758,9 +760,9 @@ impl App {
                     ui.separator();
                 }
                 if self.scan.is_none() && self.stats.outdated > 0 {
-                    let text = format!("⚠ {} Fotos ohne Objektiv-Daten – jetzt neu einlesen", fmt_count(self.stats.outdated));
+                    let text = format!("⚠ {} Fotos mit unvollständigen Metadaten – jetzt neu einlesen", fmt_count(self.stats.outdated));
                     if ui.add(egui::Label::new(RichText::new(text).color(ui.visuals().warn_fg_color)).sense(Sense::click()))
-                        .on_hover_text("Die Fotos wurden mit einer älteren Version indiziert. Ein Scan ergänzt Objektiv-Infos.")
+                        .on_hover_text("Die Fotos wurden mit einer älteren Version indiziert. Ein Scan ergänzt z. B. Objektiv, Bildmaße (Quer-/Hochformat) und GPS – Kategorien und Orte bleiben erhalten.")
                         .clicked()
                     {
                         actions.push(Action::Scan(self.roots.iter().map(|r| r.id).collect()));
@@ -782,6 +784,7 @@ impl App {
                     if !self.selection.is_empty() {
                         ui.label(RichText::new(format!("[ {} AUSGEWÄHLT ]", fmt_count(self.selection.len() as u64))).monospace().size(11.0).color(theme::accent()));
                     }
+                    self.update_button(ui);
                 });
             });
         });

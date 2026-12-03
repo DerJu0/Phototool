@@ -20,6 +20,7 @@ mod places;
 mod props;
 mod stats;
 mod theme;
+mod updater;
 mod views;
 mod watch;
 
@@ -367,6 +368,11 @@ struct App {
     confirm: Option<Confirm>,
     place_dialog: Option<places::PlaceDialog>,
     data_win: Option<data::DataWindow>,
+    /// Beim Start auf GitHub nach neuen Versionen suchen
+    update_check: bool,
+    /// Gefundenes neueres Release
+    update: Option<phototool::update::Release>,
+    update_job: Option<updater::UpdateJob>,
     toasts: Vec<Toast>,
     /// Hinweis-Einblendungen: 0 = alle, 1 = nur Fehler, 2 = aus
     toast_mode: u8,
@@ -405,6 +411,7 @@ impl App {
         // Standard: aus – nach dem Zuordnen bleibt das aktuelle Foto ausgewählt.
         // Gespeichert unter neuem Schlüssel, damit der alte Standard („an“) nicht nachwirkt.
         let auto_advance = setting("auto_advance_v2").is_some_and(|s| s == "1");
+        let update_check = setting("update_check").map(|s| s == "1").unwrap_or(true);
         let watch_enabled = setting("watch").map(|s| s == "1").unwrap_or(true);
         let crop_tiles = setting("crop").map(|s| s == "1").unwrap_or(true);
         let sidebar_collapsed = setting("sidebar_collapsed").is_some_and(|s| s == "1");
@@ -496,6 +503,9 @@ impl App {
             confirm: None,
             place_dialog: None,
             data_win: None,
+            update_check,
+            update: None,
+            update_job: None,
             places: Vec::new(),
             shape_counts: [0; 3],
             toasts: Vec::new(),
@@ -504,6 +514,9 @@ impl App {
         };
         app.apply_theme(&cc.egui_ctx);
         app.refresh_all(true);
+        if app.update_check {
+            app.start_update_check(&cc.egui_ctx, false);
+        }
         Ok(app)
     }
 
@@ -2251,6 +2264,7 @@ impl eframe::App for App {
             }
         }
         self.handle_keys(ctx);
+        self.poll_update_check();
         if self.accent_unsaved && !ctx.input(|i| i.pointer.any_down()) {
             self.accent_unsaved = false;
             self.save_setting("accent", &theme::accent_hex(theme::accent()));

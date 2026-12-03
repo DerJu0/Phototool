@@ -323,6 +323,8 @@ Release-Builds entstehen automatisch per GitHub Actions, wenn ein Tag `v*` gepus
 
 **Versionsnummer:** Sie kommt aus dem Git-Tag, nicht aus `Cargo.toml` – so stimmt die Anzeige im Programm (Werkzeugleiste, `phototool --version`, Dateieigenschaften der .exe) immer mit dem GitHub-Release überein. Release-Builds zeigen genau den Tag (`v0.2.0` → `0.2.0`), lokale Builds den letzten Tag plus Commit (`0.2.0+3.abc1234`), ohne Tag `0.1.0-dev+abc1234`; nicht committete Änderungen werden mit `.geaendert` markiert.
 
+**Update-Hinweis:** Beim Start fragt Phototool im Hintergrund das neueste Release auf GitHub ab (`repository` in `Cargo.toml`). Ist es neuer als die eigene Version, erscheint unten rechts in der Statusleiste **„⬆ UPDATE x.y.z VERFÜGBAR“** – ein Klick öffnet die Release-Seite. Abgefragt wird nur die öffentliche Release-Seite, ohne Anmeldung und ohne Daten über Fotos oder Bibliothek; offline passiert einfach nichts. Abschaltbar unter ⚙ → „Beim Start nach Updates suchen“, dort gibt es auch „Jetzt nach Updates suchen“.
+
 ## Lizenz
 
 [MIT](LICENSE)
