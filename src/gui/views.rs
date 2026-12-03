@@ -63,6 +63,17 @@ fn rename_field(ui: &mut egui::Ui, text: &mut String, focus: &mut bool, actions:
     }
 }
 
+/// Ausblendbare Bereiche der Seitenleiste in Anzeigereihenfolge: (Schlüssel, Name).
+pub(super) const SIDE_SECTIONS: [(&str, &str); 7] = [
+    ("categories", "Kategorien"),
+    ("rating", "Bewertung (Sterne & Farben)"),
+    ("format", "Format (Quer/Hoch)"),
+    ("places", "Orte"),
+    ("calendar", "Kalender"),
+    ("roots", "Ordner"),
+    ("years", "Jahre"),
+];
+
 fn root_label(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
@@ -147,6 +158,9 @@ impl App {
                                         self.save_setting("toasts", &m.to_string());
                                     }
                                 }
+                            });
+                            ui.menu_button("Seitenleiste anpassen …", |ui| {
+                                self.side_customize(ui)
                             });
                             ui.separator();
                             ui.label(RichText::new("SORTIEREN").size(11.0).weak());
@@ -784,21 +798,63 @@ impl App {
                         actions.push(Action::ToggleSidebar);
                     }
                     ui.label(RichText::new("Navigation").weak());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.menu_button("⚙", |ui| self.side_customize(ui))
+                            .response
+                            .on_hover_text("Seitenleiste anpassen: Bereiche ein-/ausblenden");
+                    });
                 });
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         self.side_library(ui, actions);
-                        self.side_categories(ui, actions);
-                        self.side_rating(ui, actions);
-                        self.side_format(ui, actions);
-                        self.side_places(ui, actions);
-                        self.side_calendar(ui, actions);
-                        self.side_roots(ui, actions);
-                        self.side_years(ui, actions);
+                        for (key, _) in SIDE_SECTIONS {
+                            if self.side_hidden.contains(key) {
+                                continue;
+                            }
+                            match key {
+                                "categories" => self.side_categories(ui, actions),
+                                "rating" => self.side_rating(ui, actions),
+                                "format" => self.side_format(ui, actions),
+                                "places" => self.side_places(ui, actions),
+                                "calendar" => self.side_calendar(ui, actions),
+                                "roots" => self.side_roots(ui, actions),
+                                "years" => self.side_years(ui, actions),
+                                _ => {}
+                            }
+                        }
                         ui.add_space(12.0);
                     });
             });
+    }
+
+    /// Häkchen je Bereich der Seitenleiste (Bibliothek bleibt immer sichtbar).
+    pub(super) fn side_customize(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(220.0);
+        ui.label(RichText::new("SEITENLEISTE ANZEIGEN").size(11.0).weak());
+        let mut changed = false;
+        for (key, label) in SIDE_SECTIONS {
+            let mut on = !self.side_hidden.contains(key);
+            if ui.checkbox(&mut on, label).changed() {
+                if on {
+                    self.side_hidden.remove(key);
+                } else {
+                    self.side_hidden.insert(key.to_string());
+                }
+                changed = true;
+            }
+        }
+        ui.separator();
+        if ui.button("Alle einblenden").clicked() {
+            self.side_hidden.clear();
+            changed = true;
+        }
+        if changed {
+            let mut v: Vec<&str> = self.side_hidden.iter().map(String::as_str).collect();
+            v.sort_unstable();
+            let s = v.join(",");
+            self.save_setting("side_hidden", &s);
+        }
     }
 
     /// Eingeklappte Seitenleiste: nur der ☰-Knopf.

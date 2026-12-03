@@ -58,7 +58,7 @@ Kategorien bilden in der Seitenleiste einen Baum, z. B. **TIERE** › Katze, Hun
 * **Export:** Eine Unterkategorie wird nach `Ziel/Tiere/Katze/…` exportiert.
 * Namen von Unterkategorien sind in der ganzen Bibliothek eindeutig. Es kann also nur eine „Katze“ geben, nicht zusätzlich eine unter „Zeichnungen“.
 
-Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. Unterkategorie schon haben (z. B. „Katze 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln, Hinweis-Einblendungen (Alle / Nur Fehler / Aus – Meldungen stehen immer auch in der Statusleiste) und „Automatisch zum nächsten Foto springen“ (an/aus) einstellen. Die linke Seitenleiste klappt über ☰ (oder `Strg + B`) auf einen schmalen Streifen zusammen.
+Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. Unterkategorie schon haben (z. B. „Katze 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln, Hinweis-Einblendungen (Alle / Nur Fehler / Aus – Meldungen stehen immer auch in der Statusleiste) und „Automatisch zum nächsten Foto springen“ (an/aus) einstellen. Die linke Seitenleiste klappt über ☰ (oder `Strg + B`) auf einen schmalen Streifen zusammen. Über das ⚙ oben in der Seitenleiste (oder ⚙ → „Seitenleiste anpassen …“) lassen sich einzelne Bereiche – Kategorien, Bewertung, Format, Orte, Kalender, Ordner, Jahre – ein- und ausblenden; die Auswahl bleibt gespeichert.
 
 ### Mehrfachauswahl und Rechtsklick
 

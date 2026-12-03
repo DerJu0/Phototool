@@ -302,6 +302,8 @@ struct App {
     props: Option<props::PropsWindow>,
     deferred: Vec<Action>,
     sidebar_collapsed: bool,
+    /// Ausgeblendete Bereiche der Seitenleiste (Schlüssel aus `views::SIDE_SECTIONS`)
+    side_hidden: HashSet<String>,
     /// Breite der rechten Werkzeugleisten-Gruppe (vom letzten Frame)
     toolbar_right_w: f32,
     /// Akzentfarbe geändert, aber noch nicht gespeichert (Farbwähler wird gezogen)
@@ -402,6 +404,12 @@ impl App {
         let watch_enabled = setting("watch").map(|s| s == "1").unwrap_or(true);
         let crop_tiles = setting("crop").map(|s| s == "1").unwrap_or(true);
         let sidebar_collapsed = setting("sidebar_collapsed").is_some_and(|s| s == "1");
+        let side_hidden: HashSet<String> = setting("side_hidden")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
         let map = map::MapView::new(lib.dir.join("tiles"), cc.egui_ctx.clone());
         let sort = match setting("sort").as_deref() {
             Some("desc") => SortOrder::DateDesc,
@@ -442,6 +450,7 @@ impl App {
             props: None,
             deferred: Vec::new(),
             sidebar_collapsed,
+            side_hidden,
             toolbar_right_w: 480.0,
             accent_unsaved: false,
             categories: Vec::new(),
