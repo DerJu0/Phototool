@@ -346,6 +346,8 @@ struct App {
     bg_job: Option<(String, BgHandle)>,
     confirm: Option<Confirm>,
     toasts: Vec<Toast>,
+    /// Hinweis-Einblendungen: 0 = alle, 1 = nur Fehler, 2 = aus
+    toast_mode: u8,
     status: String,
 }
 
@@ -376,6 +378,10 @@ impl App {
         let show_inspector = setting("inspector").map(|s| s == "1").unwrap_or(true);
         // Standard: aus – nach dem Zuordnen bleibt das aktuelle Foto ausgewählt.
         // Gespeichert unter neuem Schlüssel, damit der alte Standard („an“) nicht nachwirkt.
+        let toast_mode: u8 = setting("toasts")
+            .and_then(|s| s.parse().ok())
+            .filter(|m| *m <= 2)
+            .unwrap_or(0);
         let auto_advance = setting("auto_advance_v2").is_some_and(|s| s == "1");
         let watch_enabled = setting("watch").map(|s| s == "1").unwrap_or(true);
         let crop_tiles = setting("crop").map(|s| s == "1").unwrap_or(true);
@@ -460,6 +466,7 @@ impl App {
             bg_job: None,
             confirm: None,
             toasts: Vec::new(),
+            toast_mode,
             status: String::new(),
         };
         app.apply_theme(&cc.egui_ctx);
@@ -472,21 +479,32 @@ impl App {
     fn notify(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.status = text.clone();
-        self.toasts.push(Toast {
-            text,
-            error: false,
-            at: Instant::now(),
-        });
+        if self.toast_mode == 0 {
+            self.push_toast(text, false);
+        }
     }
 
     fn notify_err(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.status = format!("⚠ {text}");
+        if self.toast_mode <= 1 {
+            self.push_toast(text, true);
+        }
+    }
+
+    /// Hinweis einblenden. Gleiche Texte werden zusammengefasst und es bleiben
+    /// höchstens drei gleichzeitig stehen, damit sich nichts auftürmt.
+    fn push_toast(&mut self, text: String, error: bool) {
+        self.toasts.retain(|t| t.text != text);
         self.toasts.push(Toast {
             text,
-            error: true,
+            error,
             at: Instant::now(),
         });
+        let n = self.toasts.len();
+        if n > 3 {
+            self.toasts.drain(..n - 3);
+        }
     }
 
     fn report<T>(&mut self, r: Result<T>) -> Option<T> {

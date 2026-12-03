@@ -130,6 +130,24 @@ impl App {
                                 self.crop_tiles = crop;
                                 self.save_setting("crop", if crop { "1" } else { "0" });
                             }
+                            ui.horizontal(|ui| {
+                                ui.label("Hinweis-Einblendungen:");
+                                for (m, label) in [(0u8, "Alle"), (1, "Nur Fehler"), (2, "Aus")] {
+                                    if ui
+                                        .radio(self.toast_mode == m, label)
+                                        .on_hover_text("Meldungen stehen zusätzlich immer in der Statusleiste unten")
+                                        .clicked()
+                                    {
+                                        self.toast_mode = m;
+                                        if m == 2 {
+                                            self.toasts.clear();
+                                        } else if m == 1 {
+                                            self.toasts.retain(|t| t.error);
+                                        }
+                                        self.save_setting("toasts", &m.to_string());
+                                    }
+                                }
+                            });
                             ui.separator();
                             ui.label(RichText::new("SORTIEREN").size(11.0).weak());
                             let mut aa = self.auto_advance;
