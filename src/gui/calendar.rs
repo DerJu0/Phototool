@@ -82,9 +82,11 @@ impl App {
             // Feste Breiten, damit die Seitenleiste nicht von Frame zu Frame wächst
             let full = ui.available_width();
             let bw = 22.0;
+            let bh = 22.0;
+            // Direkt in die Zeile (ohne Unter-Gruppe) und alle gleich hoch – sonst
+            // werden die Knöpfe unterschiedlich vertikal ausgerichtet.
             let nav = |ui: &mut egui::Ui, enabled: bool, t: &str| {
-                ui.add_enabled_ui(enabled, |ui| ui.add_sized([bw, 20.0], egui::Button::new(t)))
-                    .inner
+                ui.add_enabled(enabled, egui::Button::new(t).min_size(vec2(bw, bh)))
             };
             let prev_used = self
                 .day_counts
@@ -110,7 +112,7 @@ impl App {
             }
             let title = format!("{} {y}", MONTHS[m as usize - 1]);
             let w = (full - 4.0 * bw - 4.0 * 2.0 - 1.0).max(40.0);
-            let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(vec2(w, bh), Sense::click());
             let v = ui.visuals();
             let month_active =
                 active.is_some_and(|a| a.start == first && a.end == next_month(first));
