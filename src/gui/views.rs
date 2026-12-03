@@ -41,6 +41,27 @@ enum ZoomCmd {
     OneToOne,
 }
 
+/// Eingabefeld zum Umbenennen in der Seitenleiste. Fokus wird nur einmal
+/// angefordert, damit Enter, Tab und Klick daneben das Feld verlassen können.
+/// Enter/Klick daneben übernimmt, Esc bricht ab.
+fn rename_field(ui: &mut egui::Ui, text: &mut String, focus: &mut bool, actions: &mut Vec<Action>) {
+    let resp = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width()));
+    if std::mem::take(focus) {
+        resp.request_focus();
+        return;
+    }
+    if resp.lost_focus() {
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            actions.push(Action::CancelRename);
+        } else {
+            actions.push(Action::FinishRename);
+        }
+    } else if !resp.has_focus() && !resp.hovered() && ui.input(|i| i.pointer.any_pressed()) {
+        // Feld hatte nie den Fokus (z. B. Menü schloss gerade) – Klick daneben beendet trotzdem
+        actions.push(Action::FinishRename);
+    }
+}
+
 fn root_label(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
@@ -822,12 +843,7 @@ impl App {
         for c in &cats {
             if let Some(Rename::Category(rid, text)) = &mut self.rename {
                 if *rid == c.id {
-                    let resp =
-                        ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
-                    resp.request_focus();
-                    if resp.lost_focus() {
-                        actions.push(Action::FinishRename);
-                    }
+                    rename_field(ui, text, &mut self.focus_rename, actions);
                     continue;
                 }
             }
@@ -1043,14 +1059,10 @@ impl App {
     ) {
         if let Some(Rename::Tag(rid, text)) = &mut self.rename {
             if *rid == t.id {
+                let focus = &mut self.focus_rename;
                 ui.horizontal(|ui| {
                     ui.add_space(30.0);
-                    let resp =
-                        ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
-                    resp.request_focus();
-                    if resp.lost_focus() {
-                        actions.push(Action::FinishRename);
-                    }
+                    rename_field(ui, text, focus, actions);
                 });
                 return;
             }
@@ -2470,7 +2482,7 @@ impl App {
                         ("01.06.2025..15.06.2025", "Zeitraum"),
                         ("sterne:4  ·  sterne:=5", "Mindestens 4 / genau 5 Sterne"),
                         ("farbe:rot", "Farbmarke"),
-                        ("-tag:privat", "Ausschließen"),
+                        ("-sub:privat", "Ausschließen"),
                     ] {
                         ui.label(RichText::new(k).monospace());
                         ui.label(d);
@@ -2480,5 +2492,93 @@ impl App {
                 ui.label(RichText::new("Mehrere Begriffe müssen alle zutreffen. Freie Wörter werden im links neben dem Suchfeld gewählten Bereich gesucht.").weak().size(12.5));
             });
         self.show_help = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect};
+
+    /// Ein Frame mit dem Umbenennen-Feld oben links; liefert die erzeugten Aktionen.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        text: &mut String,
+        focus: &mut bool,
+    ) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_max_width(200.0);
+                rename_field(ui, text, focus, &mut actions);
+            });
+        });
+        actions
+    }
+
+    fn click(pos: Pos2) -> Vec<Event> {
+        let b = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        vec![Event::PointerMoved(pos), b(true), b(false)]
+    }
+
+    fn key(k: Key) -> Vec<Event> {
+        vec![Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]
+    }
+
+    /// Feld öffnen und zwei ruhige Frames laufen lassen (Fokus ist dann gesetzt).
+    fn open(ctx: &egui::Context, text: &mut String) {
+        let mut focus = true;
+        for _ in 0..3 {
+            assert!(frame(ctx, vec![], text, &mut focus).is_empty());
+        }
+    }
+
+    #[test]
+    fn rename_field_finishes_and_cancels() {
+        for (events, want_finish) in [
+            (click(Pos2::new(350.0, 250.0)), true), // Klick daneben übernimmt
+            (key(Key::Enter), true),                // Enter übernimmt
+            (key(Key::Escape), false),              // Esc bricht ab
+        ] {
+            let ctx = egui::Context::default();
+            let mut text = "Ferrari".to_string();
+            let mut focus = false;
+            open(&ctx, &mut text);
+            let a = frame(&ctx, events, &mut text, &mut focus);
+            assert_eq!(a.len(), 1, "genau eine Aktion erwartet");
+            if want_finish {
+                assert!(matches!(a[0], Action::FinishRename));
+            } else {
+                assert!(matches!(a[0], Action::CancelRename));
+            }
+            // Danach bleibt es ruhig (keine Endlosschleife)
+            assert!(frame(&ctx, vec![], &mut text, &mut focus).is_empty());
+        }
+    }
+
+    #[test]
+    fn rename_field_click_inside_keeps_editing() {
+        let ctx = egui::Context::default();
+        let mut text = "Ferrari".to_string();
+        let mut focus = false;
+        open(&ctx, &mut text);
+        assert!(frame(&ctx, click(Pos2::new(30.0, 18.0)), &mut text, &mut focus).is_empty());
     }
 }

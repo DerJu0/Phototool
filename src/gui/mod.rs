@@ -212,6 +212,7 @@ enum Action {
     AskDeleteTag(i64),
     StartRename(Rename),
     FinishRename,
+    CancelRename,
     ToggleCategory(i64),
     ClearCategories,
     AddTag(String),
@@ -327,6 +328,7 @@ struct App {
     tag_input: String,
     focus_tag: bool,
     rename: Option<Rename>,
+    focus_rename: bool,
 
     // Hintergrundaufgaben & Dialoge
     scan: Option<ScanJob>,
@@ -440,6 +442,7 @@ impl App {
             tag_input: String::new(),
             focus_tag: false,
             rename: None,
+            focus_rename: false,
             scan: None,
             export: None,
             preview: None,
@@ -1761,7 +1764,11 @@ impl App {
                     });
                 }
             }
-            Action::StartRename(r) => self.rename = Some(r),
+            Action::StartRename(r) => {
+                self.rename = Some(r);
+                self.focus_rename = true;
+            }
+            Action::CancelRename => self.rename = None,
             Action::FinishRename => {
                 let r = match self.rename.take() {
                     Some(Rename::Category(id, name)) => self.db.rename_category(id, &name),
