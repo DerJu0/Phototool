@@ -11,6 +11,7 @@ use std::path::Path;
 pub struct ExifInfo {
     pub taken_at: Option<String>,
     pub camera: Option<String>,
+    pub lens: Option<String>,
     /// EXIF-Ausrichtung 1–8 (1 = normal).
     pub orientation: u8,
     pub width: Option<u32>,
@@ -22,6 +23,7 @@ impl Default for ExifInfo {
         Self {
             taken_at: None,
             camera: None,
+            lens: None,
             orientation: 1,
             width: None,
             height: None,
@@ -106,6 +108,9 @@ pub fn info_from_exif(exif: &Exif) -> ExifInfo {
     ExifInfo {
         taken_at,
         camera,
+        lens: ascii(exif, Tag::LensModel, In::PRIMARY)
+            .filter(|l| l != "----" && !l.chars().all(|c| c == '0'))
+            .or_else(|| ascii(exif, Tag::LensMake, In::PRIMARY)),
         orientation: orientation(exif),
         width,
         height,

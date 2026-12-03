@@ -23,7 +23,7 @@ clap = { version = "4.5", features = ["derive", "env"] }
 crossbeam-channel = "0.5"
 directories = "5"
 eframe = "0.31"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "gif", "bmp", "ico"] }
 jpeg-decoder = "0.3"
 jwalk = "0.8"
 kamadak-exif = "0.5"
@@ -34,6 +34,9 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

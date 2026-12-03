@@ -1,4 +1,4 @@
-﻿//! Phototool – schnelles Kategorisieren sehr großer Fotobestände.
+//! Phototool – schnelles Kategorisieren sehr großer Fotobestände.
 //!
 //! Die Bibliothek ist in klar getrennte Bausteine aufgeteilt:
 //!
@@ -14,5 +14,6 @@ pub mod exifinfo;
 pub mod export;
 pub mod library;
 pub mod scanner;
+pub mod search;
 pub mod thumbs;
 pub mod util;

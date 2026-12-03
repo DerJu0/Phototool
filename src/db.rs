@@ -1,14 +1,23 @@
-//! SQLite-Index aller Fotos, Ordner und Kategorien.
+//! SQLite-Index aller Fotos, Ordner, Kategorien und Tags.
 //!
 //! * WAL-Modus: GUI liest, während Scanner/Export im Hintergrund schreiben.
 //! * Alle Massenoperationen laufen in Transaktionen und in Blöcken,
 //!   damit auch Millionen von Einträgen zügig verarbeitet werden.
+//!
+//! **Kategorien** sind die festen „Ablagefächer“ mit Tastenkürzel 1–9 und
+//! können als Ordnerstruktur exportiert werden. **Tags** sind freie
+//! Schlagwörter (z. B. „Natur“, „Oma“, „Sonnenuntergang“) in beliebiger Zahl.
 
+use crate::search::{self, SearchScope, Term};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
+
+/// Version der Metadaten-Auswertung. Fotos mit kleinerer Version werden beim
+/// nächsten Scan neu ausgewertet (z. B. um das Objektiv nachzutragen).
+pub const META_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -17,19 +26,21 @@ CREATE TABLE IF NOT EXISTS roots (
     last_scan TEXT
 );
 CREATE TABLE IF NOT EXISTS photos (
-    id          INTEGER PRIMARY KEY,
-    root_id     INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
-    path        TEXT NOT NULL UNIQUE,
-    dir         TEXT NOT NULL,
-    name        TEXT NOT NULL,
-    size        INTEGER NOT NULL,
-    mtime       INTEGER NOT NULL,
-    date        TEXT NOT NULL,
-    date_exif   INTEGER NOT NULL DEFAULT 0,
-    camera      TEXT,
-    width       INTEGER,
-    height      INTEGER,
-    orientation INTEGER NOT NULL DEFAULT 1
+    id           INTEGER PRIMARY KEY,
+    root_id      INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+    path         TEXT NOT NULL UNIQUE,
+    dir          TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    size         INTEGER NOT NULL,
+    mtime        INTEGER NOT NULL,
+    date         TEXT NOT NULL,
+    date_exif    INTEGER NOT NULL DEFAULT 0,
+    camera       TEXT,
+    width        INTEGER,
+    height       INTEGER,
+    orientation  INTEGER NOT NULL DEFAULT 1,
+    lens         TEXT,
+    meta_version INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_photos_date ON photos(date);
 CREATE INDEX IF NOT EXISTS idx_photos_root ON photos(root_id);
@@ -44,6 +55,20 @@ CREATE TABLE IF NOT EXISTS photo_categories (
     PRIMARY KEY (photo_id, category_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_pc_category ON photo_categories(category_id, photo_id);
+CREATE TABLE IF NOT EXISTS tags (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE IF NOT EXISTS photo_tags (
+    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    tag_id   INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (photo_id, tag_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_pt_tag ON photo_tags(tag_id, photo_id);
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 "#;
 
 /// Maximale Anzahl SQL-Parameter pro Anweisung.
@@ -68,6 +93,7 @@ pub struct NewPhoto {
     pub date: String,
     pub date_exif: bool,
     pub camera: Option<String>,
+    pub lens: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub orientation: u8,
@@ -85,10 +111,12 @@ pub struct Photo {
     pub date: String,
     pub date_exif: bool,
     pub camera: Option<String>,
+    pub lens: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub orientation: u8,
     pub categories: Vec<i64>,
+    pub tags: Vec<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,11 +128,19 @@ pub struct Category {
     pub count: u64,
 }
 
+#[derive(Debug, Clone)]
+pub struct Tag {
+    pub id: i64,
+    pub name: String,
+    pub count: u64,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct IndexEntry {
     pub id: i64,
     pub size: u64,
     pub mtime: i64,
+    pub meta_version: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -120,17 +156,39 @@ pub enum SortOrder {
     #[default]
     DateAsc,
     DateDesc,
+    Name,
     Path,
+}
+
+/// Spalten mit Auswahllisten (für Vorschläge in der Suche).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Facet {
+    Camera,
+    Lens,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter {
     pub category: CategoryFilter,
+    pub tag: Option<i64>,
     pub year: Option<i32>,
     pub root: Option<i64>,
-    /// Teilstring im Dateipfad (Groß-/Kleinschreibung egal)
-    pub search: String,
+    /// Suchtext in [`crate::search`]-Syntax
+    pub query: String,
+    /// Bereich für freie Suchwörter
+    pub scope: SearchScope,
     pub sort: SortOrder,
+}
+
+impl Filter {
+    pub fn is_default(&self) -> bool {
+        Filter {
+            sort: self.sort,
+            scope: self.scope,
+            ..Default::default()
+        } == *self
+            && self.query.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -139,6 +197,8 @@ pub struct Stats {
     pub bytes: u64,
     pub uncategorized: u64,
     pub with_exif_date: u64,
+    /// Fotos, die mit einer älteren Metadaten-Version indiziert wurden
+    pub outdated: u64,
 }
 
 pub struct Db {
@@ -190,6 +250,41 @@ pub fn path_within(inner: &str, outer: &str) -> bool {
     path_key(inner).starts_with(&path_key(outer))
 }
 
+const LIKE: &str = " LIKE ? ESCAPE '\\'";
+
+/// SQL-Bedingung für einen Suchbegriff.
+fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
+    let pat = Value::Text(format!("%{}%", escape_like(&t.value)));
+    let cat = format!(
+        "EXISTS (SELECT 1 FROM photo_categories pc JOIN categories c ON c.id = pc.category_id \
+         WHERE pc.photo_id = p.id AND c.name{LIKE})"
+    );
+    let tag = format!(
+        "EXISTS (SELECT 1 FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id \
+         WHERE pt.photo_id = p.id AND t.name{LIKE})"
+    );
+    let (cond, n) = match t.scope {
+        SearchScope::Name => (format!("p.name{LIKE}"), 1),
+        SearchScope::Camera => (format!("COALESCE(p.camera, ''){LIKE}"), 1),
+        SearchScope::Lens => (format!("COALESCE(p.lens, ''){LIKE}"), 1),
+        SearchScope::Path => (format!("p.path{LIKE}"), 1),
+        SearchScope::Category => (cat, 1),
+        SearchScope::Tag => (tag, 1),
+        SearchScope::All => (
+            format!(
+                "(p.path{LIKE} OR COALESCE(p.camera, ''){LIKE} OR COALESCE(p.lens, ''){LIKE} \
+                 OR {cat} OR {tag})"
+            ),
+            5,
+        ),
+    };
+    sql.push_str(if t.negate { " AND NOT " } else { " AND " });
+    sql.push_str(&cond);
+    for _ in 0..n {
+        args.push(pat.clone());
+    }
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(p) = path.parent() {
@@ -214,7 +309,48 @@ impl Db {
              PRAGMA cache_size=-65536;",
         )?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn })
+        let db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    /// Ergänzt Spalten älterer Datenbanken.
+    fn migrate(&self) -> Result<()> {
+        let mut st = self
+            .conn
+            .prepare("SELECT name FROM pragma_table_info('photos')")?;
+        let cols: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        if !cols.iter().any(|c| c == "lens") {
+            self.conn
+                .execute_batch("ALTER TABLE photos ADD COLUMN lens TEXT;")?;
+        }
+        if !cols.iter().any(|c| c == "meta_version") {
+            self.conn.execute_batch(
+                "ALTER TABLE photos ADD COLUMN meta_version INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ Einstellungen
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
     }
 
     // ------------------------------------------------------------------ Ordner
@@ -277,11 +413,11 @@ impl Db {
 
     // ------------------------------------------------------------------ Fotos
 
-    /// Pfad → (id, Größe, mtime) aller Fotos eines Ordners – Basis für den inkrementellen Scan.
+    /// Pfad → (id, Größe, mtime, Version) aller Fotos eines Ordners – Basis für den inkrementellen Scan.
     pub fn load_index(&self, root_id: i64) -> Result<HashMap<String, IndexEntry>> {
         let mut st = self
             .conn
-            .prepare("SELECT path, id, size, mtime FROM photos WHERE root_id = ?1")?;
+            .prepare("SELECT path, id, size, mtime, meta_version FROM photos WHERE root_id = ?1")?;
         let mut map = HashMap::new();
         let mut rows = st.query([root_id])?;
         while let Some(r) = rows.next()? {
@@ -291,26 +427,28 @@ impl Db {
                     id: r.get(1)?,
                     size: r.get::<_, i64>(2)? as u64,
                     mtime: r.get(3)?,
+                    meta_version: r.get(4)?,
                 },
             );
         }
         Ok(map)
     }
 
-    /// Fügt Fotos ein oder aktualisiert sie (Kategorien bleiben erhalten).
+    /// Fügt Fotos ein oder aktualisiert sie (Kategorien und Tags bleiben erhalten).
     pub fn upsert_photos(&mut self, root_id: i64, photos: &[NewPhoto]) -> Result<()> {
         let tx = self.conn.transaction()?;
         {
             let mut st = tx.prepare_cached(
                 "INSERT INTO photos(root_id, path, dir, name, size, mtime, date, date_exif,
-                                    camera, width, height, orientation)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                                    camera, width, height, orientation, lens, meta_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(path) DO UPDATE SET
                     root_id = excluded.root_id, dir = excluded.dir, name = excluded.name,
                     size = excluded.size, mtime = excluded.mtime, date = excluded.date,
                     date_exif = excluded.date_exif, camera = excluded.camera,
                     width = excluded.width, height = excluded.height,
-                    orientation = excluded.orientation",
+                    orientation = excluded.orientation, lens = excluded.lens,
+                    meta_version = excluded.meta_version",
             )?;
             for p in photos {
                 st.execute(params![
@@ -325,7 +463,9 @@ impl Db {
                     p.camera,
                     p.width,
                     p.height,
-                    p.orientation
+                    p.orientation,
+                    p.lens,
+                    META_VERSION
                 ])?;
             }
         }
@@ -383,6 +523,10 @@ impl Db {
                 args.push(Value::Integer(c));
             }
         }
+        if let Some(t) = f.tag {
+            sql.push_str(" AND p.id IN (SELECT photo_id FROM photo_tags WHERE tag_id = ?)");
+            args.push(Value::Integer(t));
+        }
         if let Some(y) = f.year {
             sql.push_str(" AND p.date >= ? AND p.date < ?");
             args.push(Value::Text(format!("{y:04}")));
@@ -392,14 +536,13 @@ impl Db {
             sql.push_str(" AND p.root_id = ?");
             args.push(Value::Integer(r));
         }
-        let search = f.search.trim();
-        if !search.is_empty() {
-            sql.push_str(" AND p.path LIKE ? ESCAPE '\\'");
-            args.push(Value::Text(format!("%{}%", escape_like(search))));
+        for term in search::parse(&f.query, f.scope) {
+            term_sql(&term, &mut sql, &mut args);
         }
         sql.push_str(match f.sort {
             SortOrder::DateAsc => " ORDER BY p.date, p.id",
             SortOrder::DateDesc => " ORDER BY p.date DESC, p.id DESC",
+            SortOrder::Name => " ORDER BY p.name COLLATE NOCASE, p.id",
             SortOrder::Path => " ORDER BY p.path",
         });
         let mut st = self.conn.prepare(&sql)?;
@@ -416,7 +559,7 @@ impl Db {
             let ph = placeholders(chunk.len());
             let mut st = self.conn.prepare(&format!(
                 "SELECT id, root_id, path, dir, name, size, mtime, date, date_exif, camera,
-                        width, height, orientation
+                        width, height, orientation, lens
                  FROM photos WHERE id IN ({ph})"
             ))?;
             let rows = st.query_map(params_from_iter(chunk.iter()), |r| {
@@ -434,28 +577,34 @@ impl Db {
                     width: r.get(10)?,
                     height: r.get(11)?,
                     orientation: r.get(12)?,
+                    lens: r.get(13)?,
                     categories: Vec::new(),
+                    tags: Vec::new(),
                 })
             })?;
             let start = out.len();
             for r in rows {
                 out.push(r?);
             }
-            let cats = self.categories_for(chunk)?;
+            let cats = self.links_for("photo_categories", "category_id", chunk)?;
+            let tags = self.links_for("photo_tags", "tag_id", chunk)?;
             for p in &mut out[start..] {
                 if let Some(c) = cats.get(&p.id) {
                     p.categories = c.clone();
+                }
+                if let Some(t) = tags.get(&p.id) {
+                    p.tags = t.clone();
                 }
             }
         }
         Ok(out)
     }
 
-    fn categories_for(&self, ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {
+    fn links_for(&self, table: &str, col: &str, ids: &[i64]) -> Result<HashMap<i64, Vec<i64>>> {
         let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
         for chunk in ids.chunks(CHUNK) {
             let mut st = self.conn.prepare(&format!(
-                "SELECT photo_id, category_id FROM photo_categories WHERE photo_id IN ({})",
+                "SELECT photo_id, {col} FROM {table} WHERE photo_id IN ({})",
                 placeholders(chunk.len())
             ))?;
             let mut rows = st.query(params_from_iter(chunk.iter()))?;
@@ -466,17 +615,26 @@ impl Db {
         Ok(map)
     }
 
-    /// Alle Fotos einer Kategorie (für den Export).
-    pub fn photos_in_category(&self, category_id: i64) -> Result<Vec<Photo>> {
+    fn photos_linked(&self, table: &str, col: &str, id: i64) -> Result<Vec<Photo>> {
         let mut st = self
             .conn
-            .prepare("SELECT photo_id FROM photo_categories WHERE category_id = ?1")?;
+            .prepare(&format!("SELECT photo_id FROM {table} WHERE {col} = ?1"))?;
         let ids = st
-            .query_map([category_id], |r| r.get(0))?
+            .query_map([id], |r| r.get(0))?
             .collect::<Result<Vec<i64>, _>>()?;
         let mut photos = self.get_photos(&ids)?;
         photos.sort_by(|a, b| a.date.cmp(&b.date).then(a.id.cmp(&b.id)));
         Ok(photos)
+    }
+
+    /// Alle Fotos einer Kategorie (für den Export).
+    pub fn photos_in_category(&self, category_id: i64) -> Result<Vec<Photo>> {
+        self.photos_linked("photo_categories", "category_id", category_id)
+    }
+
+    /// Alle Fotos mit einem Tag (für den Export).
+    pub fn photos_with_tag(&self, tag_id: i64) -> Result<Vec<Photo>> {
+        self.photos_linked("photo_tags", "tag_id", tag_id)
     }
 
     /// (id, Pfad, Größe, mtime) aller Fotos – für die Thumbnail-Vorberechnung.
@@ -501,11 +659,27 @@ impl Db {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Alle vorkommenden Kameras bzw. Objektive mit Anzahl (häufigste zuerst).
+    pub fn facet_values(&self, facet: Facet) -> Result<Vec<(String, u64)>> {
+        let col = match facet {
+            Facet::Camera => "camera",
+            Facet::Lens => "lens",
+        };
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {col}, COUNT(*) AS n FROM photos WHERE {col} IS NOT NULL AND {col} <> ''
+             GROUP BY {col} ORDER BY n DESC, {col}"
+        ))?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn stats(&self) -> Result<Stats> {
-        let (photos, bytes, with_exif_date): (i64, i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(size), 0), COALESCE(SUM(date_exif), 0) FROM photos",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        let (photos, bytes, with_exif_date, outdated): (i64, i64, i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0), COALESCE(SUM(date_exif), 0),
+                    COALESCE(SUM(meta_version < ?1), 0)
+             FROM photos",
+            [META_VERSION],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let categorized: i64 = self.conn.query_row(
             "SELECT COUNT(DISTINCT photo_id) FROM photo_categories",
@@ -517,6 +691,7 @@ impl Db {
             bytes: bytes as u64,
             uncategorized: (photos - categorized).max(0) as u64,
             with_exif_date: with_exif_date as u64,
+            outdated: outdated as u64,
         })
     }
 
@@ -602,35 +777,69 @@ impl Db {
         Ok(())
     }
 
-    /// Schaltet eine Kategorie für eine Menge Fotos um: Haben alle sie bereits,
-    /// wird sie entfernt, sonst allen zugewiesen. Gibt `true` zurück, wenn zugewiesen wurde.
-    pub fn toggle_category(&mut self, photo_ids: &[i64], category_id: i64) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+    fn count_links(
+        tx: &rusqlite::Transaction,
+        table: &str,
+        col: &str,
+        id: i64,
+        photos: &[i64],
+    ) -> Result<usize> {
         let mut have = 0usize;
-        for chunk in photo_ids.chunks(CHUNK) {
-            let mut args: Vec<Value> = vec![Value::Integer(category_id)];
+        for chunk in photos.chunks(CHUNK) {
+            let mut args: Vec<Value> = vec![Value::Integer(id)];
             args.extend(chunk.iter().map(|i| Value::Integer(*i)));
             have += tx.query_row(
                 &format!(
-                    "SELECT COUNT(*) FROM photo_categories WHERE category_id = ? AND photo_id IN ({})",
+                    "SELECT COUNT(*) FROM {table} WHERE {col} = ? AND photo_id IN ({})",
                     placeholders(chunk.len())
                 ),
                 params_from_iter(args.iter()),
                 |r| r.get::<_, i64>(0),
             )? as usize;
         }
-        let add = have < photo_ids.len();
-        {
-            let sql = if add {
-                "INSERT OR IGNORE INTO photo_categories(photo_id, category_id) VALUES (?1, ?2)"
-            } else {
-                "DELETE FROM photo_categories WHERE photo_id = ?1 AND category_id = ?2"
-            };
-            let mut st = tx.prepare_cached(sql)?;
-            for id in photo_ids {
-                st.execute(params![id, category_id])?;
-            }
+        Ok(have)
+    }
+
+    fn set_links(
+        tx: &rusqlite::Transaction,
+        table: &str,
+        col: &str,
+        id: i64,
+        photos: &[i64],
+        add: bool,
+    ) -> Result<()> {
+        let sql = if add {
+            format!("INSERT OR IGNORE INTO {table}(photo_id, {col}) VALUES (?1, ?2)")
+        } else {
+            format!("DELETE FROM {table} WHERE photo_id = ?1 AND {col} = ?2")
+        };
+        let mut st = tx.prepare_cached(&sql)?;
+        for p in photos {
+            st.execute(params![p, id])?;
         }
+        Ok(())
+    }
+
+    /// Schaltet eine Kategorie für eine Menge Fotos um: Haben alle sie bereits,
+    /// wird sie entfernt, sonst allen zugewiesen. Gibt `true` zurück, wenn zugewiesen wurde.
+    pub fn toggle_category(&mut self, photo_ids: &[i64], category_id: i64) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let have = Self::count_links(
+            &tx,
+            "photo_categories",
+            "category_id",
+            category_id,
+            photo_ids,
+        )?;
+        let add = have < photo_ids.len();
+        Self::set_links(
+            &tx,
+            "photo_categories",
+            "category_id",
+            category_id,
+            photo_ids,
+            add,
+        )?;
         tx.commit()?;
         Ok(add)
     }
@@ -667,13 +876,111 @@ impl Db {
             )
             .optional()?)
     }
+
+    // ------------------------------------------------------------------ Tags
+
+    pub fn tags(&self) -> Result<Vec<Tag>> {
+        let mut st = self.conn.prepare(
+            "SELECT t.id, t.name,
+                    (SELECT COUNT(*) FROM photo_tags pt WHERE pt.tag_id = t.id)
+             FROM tags t ORDER BY t.name COLLATE NOCASE",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(Tag {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                count: r.get::<_, i64>(2)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn tag(&self, id: i64) -> Result<Option<Tag>> {
+        Ok(self
+            .conn
+            .query_row("SELECT id, name FROM tags WHERE id = ?1", [id], |r| {
+                Ok(Tag {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    count: 0,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn tag_by_name(&self, name: &str) -> Result<Option<Tag>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name FROM tags WHERE name = ?1 COLLATE NOCASE",
+                [name.trim()],
+                |r| {
+                    Ok(Tag {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        count: 0,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Liefert die ID eines Tags und legt ihn bei Bedarf an.
+    pub fn get_or_create_tag(&self, name: &str) -> Result<i64> {
+        let name = name.trim().trim_start_matches('#').trim();
+        if name.is_empty() {
+            bail!("Der Tag darf nicht leer sein");
+        }
+        if let Some(t) = self.tag_by_name(name)? {
+            return Ok(t.id);
+        }
+        self.conn
+            .execute("INSERT INTO tags(name) VALUES (?1)", [name])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_tag(&self, id: i64, name: &str) -> Result<()> {
+        let name = name.trim().trim_start_matches('#').trim();
+        if name.is_empty() {
+            bail!("Der Tag darf nicht leer sein");
+        }
+        if let Some(other) = self.tag_by_name(name)? {
+            if other.id != id {
+                bail!("Tag „{name}“ existiert bereits");
+            }
+        }
+        self.conn
+            .execute("UPDATE tags SET name = ?1 WHERE id = ?2", params![name, id])?;
+        Ok(())
+    }
+
+    pub fn delete_tag(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM tags WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Weist einen Tag zu (`add = true`) oder entfernt ihn.
+    pub fn set_tag(&mut self, photo_ids: &[i64], tag_id: i64, add: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Self::set_links(&tx, "photo_tags", "tag_id", tag_id, photo_ids, add)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Entfernt Tags, die keinem Foto mehr zugeordnet sind. Gibt die Anzahl zurück.
+    pub fn prune_unused_tags(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM photo_tags)",
+            [],
+        )?)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn photo(path: &str, date: &str) -> NewPhoto {
+    fn photo(path: &str, date: &str, camera: &str, lens: Option<&str>) -> NewPhoto {
         let p = Path::new(path);
         NewPhoto {
             path: path.into(),
@@ -683,7 +990,8 @@ mod tests {
             mtime: 1,
             date: date.into(),
             date_exif: true,
-            camera: Some("Testcam".into()),
+            camera: Some(camera.into()),
+            lens: lens.map(Into::into),
             width: Some(10),
             height: Some(10),
             orientation: 1,
@@ -696,13 +1004,37 @@ mod tests {
         db.upsert_photos(
             root,
             &[
-                photo("/fotos/a.jpg", "2020-01-01 10:00:00"),
-                photo("/fotos/b.jpg", "2021-06-01 10:00:00"),
-                photo("/fotos/urlaub/c.jpg", "2021-07-01 10:00:00"),
+                photo(
+                    "/fotos/a.jpg",
+                    "2020-01-01 10:00:00",
+                    "Canon EOS R6",
+                    Some("RF 24-105mm F4 L"),
+                ),
+                photo(
+                    "/fotos/b.jpg",
+                    "2021-06-01 10:00:00",
+                    "ILCE-7M3",
+                    Some("FE 50mm F1.8"),
+                ),
+                photo(
+                    "/fotos/urlaub/c.jpg",
+                    "2021-07-01 10:00:00",
+                    "iPhone 13",
+                    None,
+                ),
             ],
         )
         .unwrap();
         (db, root)
+    }
+
+    fn q(db: &Db, query: &str) -> usize {
+        db.query_ids(&Filter {
+            query: query.into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .len()
     }
 
     #[test]
@@ -718,14 +1050,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(y2021.len(), 2);
-
-        let search = db
-            .query_ids(&Filter {
-                search: "URLAUB".into(),
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(search.len(), 1);
+        assert_eq!(q(&db, "URLAUB"), 1);
 
         let cat = db.create_category("Urlaub").unwrap();
         assert_eq!(db.categories().unwrap()[0].hotkey, Some(1));
@@ -764,6 +1089,73 @@ mod tests {
     }
 
     #[test]
+    fn tags_and_search() {
+        let (mut db, _) = setup();
+        let all = db.query_ids(&Filter::default()).unwrap();
+        let natur = db.get_or_create_tag("#Natur").unwrap();
+        assert_eq!(db.get_or_create_tag("natur").unwrap(), natur);
+        db.set_tag(&all[..2], natur, true).unwrap();
+        let berge = db.get_or_create_tag("Berge").unwrap();
+        db.set_tag(&all[..1], berge, true).unwrap();
+        let cat = db.create_category("Best of").unwrap();
+        db.toggle_category(&all[1..], cat).unwrap();
+
+        assert_eq!(
+            db.query_ids(&Filter {
+                tag: Some(natur),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            2
+        );
+        assert_eq!(db.get_photos(&all[..1]).unwrap()[0].tags.len(), 2);
+        assert_eq!(
+            db.tags()
+                .unwrap()
+                .iter()
+                .find(|t| t.id == natur)
+                .unwrap()
+                .count,
+            2
+        );
+
+        // Bereichs-Suche
+        assert_eq!(q(&db, "kamera:canon"), 1);
+        assert_eq!(q(&db, "kamera:ilce"), 1);
+        assert_eq!(q(&db, "objektiv:50mm"), 1);
+        assert_eq!(q(&db, r#"objektiv:"24-105mm F4""#), 1);
+        assert_eq!(q(&db, "name:c.jpg"), 1);
+        assert_eq!(q(&db, "kategorie:best"), 2);
+        assert_eq!(q(&db, "#natur"), 2);
+        assert_eq!(q(&db, "#natur -tag:berge"), 1);
+        assert_eq!(q(&db, "-objektiv:fe"), 2); // inkl. Foto ohne Objektiv
+                                               // Freitext in "Alles": Kamera, Objektiv, Kategorie, Tag, Pfad
+        assert_eq!(q(&db, "iphone"), 1);
+        assert_eq!(q(&db, "berge"), 1);
+        assert_eq!(q(&db, "best"), 2);
+        // Freitext mit anderem Standardbereich
+        let only_names = db
+            .query_ids(&Filter {
+                query: "iphone".into(),
+                scope: SearchScope::Name,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(only_names.is_empty());
+
+        assert_eq!(db.facet_values(Facet::Lens).unwrap().len(), 2);
+        assert_eq!(db.facet_values(Facet::Camera).unwrap().len(), 3);
+
+        db.set_tag(&all[..1], berge, false).unwrap();
+        assert_eq!(db.prune_unused_tags().unwrap(), 1);
+        db.rename_tag(natur, "Landschaft").unwrap();
+        assert_eq!(q(&db, "tag:landschaft"), 2);
+        db.delete_tag(natur).unwrap();
+        assert_eq!(q(&db, "tag:landschaft"), 0);
+    }
+
+    #[test]
     fn overlapping_roots_rejected() {
         let (db, root) = setup();
         assert_eq!(db.add_root(Path::new("/fotos/")).unwrap(), root);
@@ -772,12 +1164,31 @@ mod tests {
     }
 
     #[test]
-    fn hotkeys_unique() {
+    fn hotkeys_and_settings() {
         let (mut db, _) = setup();
         let a = db.create_category("A").unwrap();
         let b = db.create_category("B").unwrap();
         db.set_hotkey(b, Some(1)).unwrap();
         assert_eq!(db.category(a).unwrap().unwrap().hotkey, None);
         assert_eq!(db.category(b).unwrap().unwrap().hotkey, Some(1));
+        assert_eq!(db.setting("theme"), None);
+        db.set_setting("theme", "dark").unwrap();
+        db.set_setting("theme", "light").unwrap();
+        assert_eq!(db.setting("theme").as_deref(), Some("light"));
+    }
+
+    #[test]
+    fn migrates_old_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE photos (id INTEGER PRIMARY KEY, root_id INTEGER NOT NULL, path TEXT NOT NULL UNIQUE,
+             dir TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+             date TEXT NOT NULL, date_exif INTEGER NOT NULL DEFAULT 0, camera TEXT, width INTEGER,
+             height INTEGER, orientation INTEGER NOT NULL DEFAULT 1);
+             INSERT INTO photos(root_id, path, dir, name, size, mtime, date) VALUES (1, '/x/a.jpg', '/x', 'a.jpg', 1, 1, '2020');",
+        )
+        .unwrap();
+        let db = Db::init(conn).unwrap();
+        assert_eq!(db.stats().unwrap().outdated, 1);
     }
 }

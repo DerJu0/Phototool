@@ -59,6 +59,13 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Was exportiert wird: eine Kategorie oder ein Tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportSource {
+    Category(i64),
+    Tag(i64),
+}
+
 pub fn export_category(
     db: &mut Db,
     category_id: i64,
@@ -67,14 +74,38 @@ pub fn export_category(
     by_year: bool,
     progress: &ExportProgress,
 ) -> Result<ExportStats> {
-    let cat = db
-        .category(category_id)?
-        .context("Kategorie existiert nicht")?;
-    let photos = db.photos_in_category(category_id)?;
+    export(
+        db,
+        ExportSource::Category(category_id),
+        dest,
+        mode,
+        by_year,
+        progress,
+    )
+}
+
+pub fn export(
+    db: &mut Db,
+    source: ExportSource,
+    dest: &Path,
+    mode: ExportMode,
+    by_year: bool,
+    progress: &ExportProgress,
+) -> Result<ExportStats> {
+    let (name, photos) = match source {
+        ExportSource::Category(id) => (
+            db.category(id)?.context("Kategorie existiert nicht")?.name,
+            db.photos_in_category(id)?,
+        ),
+        ExportSource::Tag(id) => (
+            db.tag(id)?.context("Tag existiert nicht")?.name,
+            db.photos_with_tag(id)?,
+        ),
+    };
     progress.total.store(photos.len() as u64, Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
 
-    let base = dest.join(sanitize_filename(&cat.name));
+    let base = dest.join(sanitize_filename(&name));
     std::fs::create_dir_all(&base)
         .with_context(|| format!("Kann {} nicht anlegen", base.display()))?;
 

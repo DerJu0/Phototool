@@ -8,7 +8,7 @@
 //! 3. **Aufräumen**: Nicht mehr vorhandene Dateien werden aus dem Index entfernt –
 //!    aber nur, wenn der Ordner erreichbar ist (abgesteckte Laufwerke bleiben erhalten).
 
-use crate::db::{Db, NewPhoto, Root};
+use crate::db::{Db, NewPhoto, Root, META_VERSION};
 use crate::exifinfo::{info_from_exif, read_exif_fast};
 use crate::util::{file_kind, format_unix, is_ignored_dir, FileKind};
 use anyhow::{bail, Context, Result};
@@ -135,7 +135,7 @@ pub fn scan_root(
         stats.found += 1;
         progress.found.fetch_add(1, Ordering::Relaxed);
         match index.remove(&p) {
-            Some(e) if e.size == size && e.mtime == mtime => {}
+            Some(e) if e.size == size && e.mtime == mtime && e.meta_version >= META_VERSION => {}
             _ => work.push((p, size, mtime)),
         }
     }
@@ -211,6 +211,7 @@ pub fn analyze(path: &str, size: u64, mtime: i64) -> NewPhoto {
         date: info.taken_at.unwrap_or_else(|| format_unix(mtime)),
         date_exif,
         camera: info.camera,
+        lens: info.lens,
         width,
         height,
         orientation: info.orientation,
@@ -252,7 +253,7 @@ mod tests {
         assert_eq!(db.query_ids(&Filter::default()).unwrap().len(), 3);
         let png = db
             .query_ids(&Filter {
-                search: "c.png".into(),
+                query: "name:c.png".into(),
                 ..Default::default()
             })
             .unwrap();

@@ -1,4 +1,6 @@
-# 📷 Phototool
+<p align="center"><img src="assets/icon.png" width="128" alt="Phototool-Icon"></p>
+
+# Phototool
 
 Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer Fotoordner** – ausgelegt für Bestände von mehreren Terabyte und hunderttausenden bis Millionen Fotos.
 
@@ -6,7 +8,7 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Inkrementeller Scan:** Nur neue oder geänderte Dateien werden gelesen. Ein erneuter Scan dauert dadurch nur so lange wie das Auflisten der Verzeichnisse.
 * **Schnelle Thumbnails:** Eingebettete EXIF-Vorschauen, JPEG-DCT-Skalierung und ein persistenter Thumbnail-Cache.
 * **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach jeder Zuweisung springt die Auswahl zum nächsten Foto.
-* **Ordnen statt nur markieren:** Kategorien lassen sich als Ordnerstruktur `Ziel/Kategorie/Jahr/` exportieren, entweder als Kopie oder durch Verschieben.
+* **Tags:** Freie Schlagwörter wie  Kategorien und Tags lassen sich als Ordnerstruktur `Ziel/Name/Jahr/` exportieren, entweder als Kopie oder durch Verschieben.
 * **Sicher:** Originaldateien werden nur beim ausdrücklichen „Verschieben“-Export angefasst. Abgesteckte Laufwerke bleiben samt Kategorien im Index.
 
 ## Installation
@@ -25,11 +27,32 @@ Unter Linux werden zusätzlich die GTK-Header für den Ordnerdialog benötigt:
 
 ## Bedienung
 
-1. **Ordner hinzufügen**: In der linken Leiste auf „➕ Ordner hinzufügen …“ klicken. Der Scan startet automatisch, und die Fotos erscheinen schon während des Scans.
+1. **Ordner hinzufügen**: Im Startbildschirm auf „Fotoordner hinzufügen“ klicken (später: linke Leiste → Ordner → „➕ Hinzufügen“). Der Scan startet automatisch, und die Fotos erscheinen schon während des Scans.
 2. **Kategorien anlegen**: Einen Namen eingeben und Enter drücken. Die Kategorie bekommt automatisch die nächste freie Taste `1`–`9`.
 3. **Kategorisieren**: Fotos auswählen und die Zifferntaste drücken. Mit derselben Taste wird die Kategorie wieder entfernt.
-4. **Filtern**: nach Kategorie, „Unkategorisiert“, Jahr, Ordner oder Pfad-Teilstring.
-5. **Exportieren**: Rechtsklick auf eine Kategorie → „Exportieren (kopieren/verschieben)“.
+4. **Taggen**: `T` drücken (oder ins Feld „Tag hinzufügen“ im Info-Bereich klicken), Namen eingeben, Enter. Bereits verwendete Tags werden vorgeschlagen; ein Klick auf einen Tag-Chip entfernt ihn wieder.
+5. **Filtern**: Kategorie, Tag, Ordner oder Jahr in der linken Leiste anklicken. Aktive Filter erscheinen als Chips unter der Suchleiste und lassen sich einzeln entfernen.
+6. **Exportieren**: Rechtsklick auf eine Kategorie oder einen Tag → „Exportieren (kopieren/verschieben)“.
+
+Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. einen Tag schon haben (z. B. „Natur 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln und „Nach Zuweisung weiter“ einstellen.
+
+### Suche
+
+Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. Links daneben lässt sich der Standardbereich festlegen (Alles, Name, Kamera, Objektiv, Kategorie, Tag, Pfad). Beim Tippen erscheinen Vorschläge aus vorhandenen Kameras, Objektiven, Kategorien und Tags (`↑`/`↓` und `Tab`/`Enter`).
+
+| Eingabe | Findet |
+|---|---|
+| `kamera:sony` | Kameramodell enthält „sony“ |
+| `objektiv:"24-70"` | Objektiv (Anführungszeichen bei Leerzeichen) |
+| `kategorie:urlaub` | Fotos in passenden Kategorien |
+| `tag:natur` oder `#natur` | Fotos mit passendem Tag |
+| `name:IMG_12` | Dateiname |
+| `pfad:2023` | Ordnerpfad |
+| `-tag:privat` | Ausschluss |
+
+Mehrere Begriffe müssen alle zutreffen. Englische Präfixe (`camera:`, `lens:`, `category:`, `path:`) funktionieren ebenfalls. Groß- und Kleinschreibung spielt keine Rolle.
+
+> Objektiv-Angaben werden beim Scan aus den EXIF-Daten gelesen. Bibliotheken aus der Vorversion werden beim nächsten Scan automatisch ergänzt; die Statusleiste weist darauf hin.
 
 Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Einzelansicht (`Enter`) lässt sich der Bestand Foto für Foto mit den Zifferntasten durcharbeiten.
 
@@ -39,6 +62,9 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 |---|---|
 | `1`–`9` | Kategorie umschalten (Auswahl bzw. aktuelles Foto) |
 | `0` | Alle Kategorien entfernen |
+| `T` | Tag hinzufügen |
+| `Strg + F` / `/` | Suchen |
+| `I` | Info-Bereich ein/aus |
 | Pfeiltasten, Bild ↑/↓, Pos1/Ende | Navigieren |
 | Umschalt + Pfeile / Umschalt + Klick | Auswahl erweitern |
 | Strg + Klick | Einzelnes Foto (ab)wählen |
@@ -46,6 +72,7 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 | Enter / Leertaste | Einzelansicht öffnen/schließen |
 | Esc | Zurück bzw. Auswahl aufheben |
 | F5 | Ansicht aktualisieren |
+| F1 | Tastenkürzel und Such-Syntax |
 
 In der Einzelansicht blättern auch Klicks ins linke oder rechte Bilddrittel.
 
@@ -59,8 +86,14 @@ phototool scan --threads 4        # alle Ordner inkrementell scannen
 phototool thumbs                  # alle fehlenden Thumbnails vorab erzeugen
 phototool stats                   # Statistik
 phototool categories              # Kategorien auflisten
-phototool export -c Urlaub -t E:\Sortiert          # kopieren
-phototool export -c Urlaub -t E:\Sortiert --move   # verschieben
+phototool categories --add Urlaub # Kategorie anlegen
+phototool tags                    # Tags auflisten
+phototool search "kamera:sony #natur"            # Fotos suchen
+phototool tag Natur "pfad:Wanderungen"           # allen Treffern einen Tag geben
+phototool tag Natur "pfad:Stadt" --remove        # Tag wieder entfernen
+phototool export -c Urlaub -t E:\Sortiert          # Kategorie kopieren
+phototool export -c Urlaub -t E:\Sortiert --move   # Kategorie verschieben
+phototool export --tag Natur -t E:\Sortiert        # Tag exportieren
 ```
 
 Mit `--library <ORDNER>` oder der Umgebungsvariable `PHOTOTOOL_LIBRARY` liegen Datenbank und Cache an einem anderen Ort.
@@ -98,15 +131,20 @@ cargo run --release --example gen_testdata -- D:\Testfotos 20000
 src/
 ├── main.rs        CLI (clap) und Start der GUI
 ├── gui/
-│   ├── mod.rs     egui-Oberfläche: virtualisiertes Raster, Filter, Einzelansicht
+│   ├── mod.rs     Zustand und Logik der Oberfläche (Auswahl, Filter, Jobs, Tastatur)
+│   ├── views.rs   Darstellung: Suchleiste, Seitenleiste, Raster, Info-Bereich, Einzelansicht
+│   ├── theme.rs   Dunkles/helles Design, Chips, Navigationszeilen, Toasts
 │   └── loader.rs  Thread-Pool für Thumbnails/Vorschauen mit „nur Sichtbares“-Warteschlange
-├── db.rs          SQLite-Index (WAL), Filterabfragen, Kategorien
+├── db.rs          SQLite-Index (WAL), Filterabfragen, Kategorien, Tags, Einstellungen
+├── search.rs      Such-Syntax (kamera:, objektiv:, kategorie:, tag:, name:, pfad:, -Ausschluss)
 ├── scanner.rs     Paralleler, inkrementeller Scan (jwalk + rayon)
-├── exifinfo.rs    EXIF: Datum, Kamera, Ausrichtung, eingebettete JPEG-Vorschauen
+├── exifinfo.rs    EXIF: Datum, Kamera, Objektiv, Ausrichtung, eingebettete JPEG-Vorschauen
 ├── thumbs.rs      Thumbnail-Erzeugung und -Cache
-├── export.rs      Kategorien als Ordnerstruktur exportieren
+├── export.rs      Kategorien und Tags als Ordnerstruktur exportieren
 ├── library.rs     Speicherorte
 └── util.rs        Dateitypen, Datums- und Zahlenformatierung
+assets/            App-Icon (ICO/PNG), erzeugt mit `cargo run --example make_icon`,
+                   unter Windows per build.rs in die .exe eingebettet
 ```
 
 **Warum ist Phototool schnell?**

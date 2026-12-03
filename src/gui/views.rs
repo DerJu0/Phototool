@@ -1,0 +1,1578 @@
+//! Darstellung: Werkzeugleiste mit Suche, Seitenleiste, Raster, Einzelansicht,
+//! Info-Bereich, Statusleiste und Dialoge.
+
+use super::theme::{self, cat_color, chip, nav_item, section, NavItem};
+use super::*;
+use eframe::egui::{
+    pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText,
+    Sense, Stroke,
+};
+use phototool::search;
+use phototool::util::{human_bytes, sanitize_filename};
+
+const HOTKEY_HELP: [(&str, &str); 14] = [
+    ("1 – 9", "Kategorie umschalten"),
+    ("0", "Alle Kategorien entfernen"),
+    ("T", "Tag hinzufügen"),
+    ("Strg + F  oder  /", "Suchen"),
+    ("I", "Info-Bereich ein/aus"),
+    ("Pfeiltasten", "Navigieren"),
+    ("Umschalt + Pfeile", "Auswahl erweitern"),
+    ("Strg + Klick", "Einzeln (ab)wählen"),
+    ("Strg + A", "Alles auswählen"),
+    ("Enter / Leertaste", "Einzelansicht"),
+    ("Esc", "Zurück / Auswahl aufheben"),
+    ("Bild ↑ / Bild ↓", "Seitenweise blättern"),
+    ("F5", "Aktualisieren"),
+    ("F1", "Diese Hilfe"),
+];
+
+fn root_label(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string())
+}
+
+impl App {
+    // ================================================================ Toolbar
+
+    pub(super) fn toolbar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let frame =
+            egui::Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(14, 9));
+        egui::TopBottomPanel::top("toolbar")
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new((self.logo.id(), vec2(28.0, 28.0))));
+                    ui.label(RichText::new("Phototool").size(18.0).strong());
+                    ui.add_space(18.0);
+                    self.search_box(ui);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.menu_button("⚙", |ui| {
+                            ui.label(RichText::new("DESIGN").size(11.0).weak());
+                            for (t, label) in [
+                                (ThemeChoice::System, "Wie System"),
+                                (ThemeChoice::Dark, "Dunkel"),
+                                (ThemeChoice::Light, "Hell"),
+                            ] {
+                                if ui.radio(self.theme == t, label).clicked() {
+                                    self.set_theme(ui.ctx(), t);
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            let mut crop = self.crop_tiles;
+                            if ui
+                                .checkbox(&mut crop, "Kacheln füllen (zuschneiden)")
+                                .changed()
+                            {
+                                self.crop_tiles = crop;
+                                self.save_setting("crop", if crop { "1" } else { "0" });
+                            }
+                            let mut aa = self.auto_advance;
+                            if ui
+                                .checkbox(&mut aa, "Nach Zuweisung zum nächsten Foto")
+                                .changed()
+                            {
+                                self.auto_advance = aa;
+                                self.save_setting("auto_advance", if aa { "1" } else { "0" });
+                            }
+                            ui.separator();
+                            if ui.button("⌨ Tastenkürzel & Suche (F1)").clicked() {
+                                self.show_help = true;
+                                ui.close_menu();
+                            }
+                        })
+                        .response
+                        .on_hover_text("Einstellungen");
+                        if ui
+                            .selectable_label(self.show_inspector, "ℹ Info")
+                            .on_hover_text("Info-Bereich ein/aus (I)")
+                            .clicked()
+                        {
+                            self.show_inspector = !self.show_inspector;
+                            let v = if self.show_inspector { "1" } else { "0" };
+                            self.save_setting("inspector", v);
+                        }
+                        ui.separator();
+                        let before = self.thumb_px;
+                        ui.add(
+                            egui::Slider::new(&mut self.thumb_px, 90.0..=420.0).show_value(false),
+                        )
+                        .on_hover_text("Kachelgröße");
+                        if before != self.thumb_px && !ui.ctx().input(|i| i.pointer.any_down()) {
+                            let v = format!("{:.0}", self.thumb_px);
+                            self.save_setting("thumb_px", &v);
+                        }
+                        ui.label(RichText::new("🖼").weak());
+                        let mut sort = self.filter.sort;
+                        egui::ComboBox::from_id_salt("sort")
+                            .selected_text(match sort {
+                                SortOrder::DateAsc => "Älteste zuerst",
+                                SortOrder::DateDesc => "Neueste zuerst",
+                                SortOrder::Name => "Name",
+                                SortOrder::Path => "Pfad",
+                            })
+                            .width(130.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut sort,
+                                    SortOrder::DateAsc,
+                                    "Älteste zuerst",
+                                );
+                                ui.selectable_value(
+                                    &mut sort,
+                                    SortOrder::DateDesc,
+                                    "Neueste zuerst",
+                                );
+                                ui.selectable_value(&mut sort, SortOrder::Name, "Name");
+                                ui.selectable_value(&mut sort, SortOrder::Path, "Pfad");
+                            });
+                        if sort != self.filter.sort {
+                            actions.push(Action::SetFilter(Filter {
+                                sort,
+                                ..self.filter.clone()
+                            }));
+                        }
+                    });
+                });
+                self.filter_chips(ui, actions);
+            });
+    }
+
+    fn search_box(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let id = egui::Id::new("search");
+        let width = (ui.available_width() - 520.0).clamp(220.0, 640.0);
+        let v = ui.visuals().clone();
+        let focused = ctx.memory(|m| m.has_focus(id));
+        let stroke = if focused {
+            Stroke::new(1.5_f32, v.selection.bg_fill)
+        } else {
+            Stroke::new(1.0_f32, v.widgets.noninteractive.bg_stroke.color)
+        };
+        let frame = egui::Frame::default()
+            .fill(v.extreme_bg_color)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(8, 2));
+        let inner = frame.show(ui, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("🔍").color(v.weak_text_color()));
+                let mut scope = self.filter.scope;
+                egui::ComboBox::from_id_salt("scope")
+                    .selected_text(RichText::new(scope.label()).color(v.selection.bg_fill))
+                    .width(92.0)
+                    .show_ui(ui, |ui| {
+                        for s in SearchScope::ALL {
+                            ui.selectable_value(&mut scope, s, s.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Worin freie Suchwörter gesucht werden");
+                if scope != self.filter.scope {
+                    let f = Filter {
+                        scope,
+                        ..self.filter.clone()
+                    };
+                    self.set_filter(f);
+                }
+                ui.separator();
+
+                // Tastatursteuerung der Vorschlagsliste – vor dem Textfeld abfangen
+                let sugg = if focused && !self.search_popup_closed {
+                    self.suggestions()
+                } else {
+                    Vec::new()
+                };
+                if focused && !sugg.is_empty() {
+                    let (down, up, tab) = ctx.input_mut(|i| {
+                        (
+                            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                            i.consume_key(Modifiers::NONE, Key::Tab),
+                        )
+                    });
+                    if down {
+                        self.search_sel = (self.search_sel + 1).min(sugg.len() - 1);
+                        self.search_nav = true;
+                    }
+                    if up {
+                        self.search_sel = self.search_sel.saturating_sub(1);
+                        self.search_nav = true;
+                    }
+                    if tab {
+                        let s = sugg[self.search_sel.min(sugg.len() - 1)].clone();
+                        self.apply_suggestion(&ctx, &s);
+                    }
+                }
+
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.search_text)
+                        .id(id)
+                        .frame(false)
+                        .hint_text(
+                            "Suchen …  z. B.  kamera:sony  objektiv:50mm  #natur  kategorie:urlaub",
+                        )
+                        .desired_width(ui.available_width() - 28.0),
+                );
+                if self.focus_search {
+                    self.focus_search = false;
+                    resp.request_focus();
+                }
+                if resp.changed() {
+                    self.search_dirty = Some(Instant::now());
+                    self.search_popup_closed = false;
+                    self.search_sel = 0;
+                    self.search_nav = false;
+                }
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if self.search_nav && !sugg.is_empty() {
+                        let s = sugg[self.search_sel.min(sugg.len() - 1)].clone();
+                        self.apply_suggestion(&ctx, &s);
+                    } else {
+                        self.apply_search();
+                    }
+                }
+                if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.search_popup_closed = true;
+                }
+                if !self.search_text.is_empty()
+                    && ui
+                        .add(egui::Button::new("✖").frame(false))
+                        .on_hover_text("Suche leeren")
+                        .clicked()
+                {
+                    self.search_text.clear();
+                    self.apply_search();
+                }
+            });
+        });
+        self.search_popup(&ctx, inner.response.rect, focused);
+    }
+
+    fn search_popup(&mut self, ctx: &egui::Context, anchor: Rect, focused: bool) {
+        if !focused || self.search_popup_closed {
+            return;
+        }
+        let sugg = self.suggestions();
+        if sugg.is_empty() {
+            return;
+        }
+        let mut chosen = None;
+        egui::Area::new(egui::Id::new("search_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor.left_bottom() + vec2(0.0, 6.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(anchor.width() - 16.0);
+                    ui.label(
+                        RichText::new("VORSCHLÄGE  ·  ↑↓ wählen, Tab/Enter übernehmen")
+                            .size(10.5)
+                            .weak(),
+                    );
+                    for (i, s) in sugg.iter().enumerate() {
+                        let (rect, resp) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                        let v = ui.visuals();
+                        if i == self.search_sel || resp.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                6.0,
+                                v.selection.bg_fill.gamma_multiply(0.22),
+                            );
+                        }
+                        let badge_col = match s.scope {
+                            SearchScope::Category => Color32::from_rgb(102, 187, 106),
+                            SearchScope::Tag => Color32::from_rgb(255, 160, 60),
+                            SearchScope::Camera => Color32::from_rgb(66, 165, 245),
+                            SearchScope::Lens => Color32::from_rgb(171, 71, 188),
+                            _ => v.weak_text_color(),
+                        };
+                        let badge = Rect::from_min_size(
+                            rect.left_center() + vec2(6.0, -9.0),
+                            vec2(74.0, 18.0),
+                        );
+                        ui.painter()
+                            .rect_filled(badge, 9.0, badge_col.gamma_multiply(0.25));
+                        ui.painter().text(
+                            badge.center(),
+                            Align2::CENTER_CENTER,
+                            s.scope.label(),
+                            FontId::proportional(11.0),
+                            badge_col,
+                        );
+                        let count = fmt_count(s.count);
+                        ui.painter().text(
+                            rect.right_center() - vec2(8.0, 0.0),
+                            Align2::RIGHT_CENTER,
+                            &count,
+                            FontId::proportional(12.0),
+                            v.weak_text_color(),
+                        );
+                        let g = theme::elide(
+                            ui,
+                            &s.value,
+                            FontId::proportional(14.0),
+                            v.text_color(),
+                            rect.width() - 140.0,
+                        );
+                        ui.painter().galley(
+                            pos2(badge.right() + 10.0, rect.center().y - g.size().y / 2.0),
+                            g,
+                            v.text_color(),
+                        );
+                        if resp.clicked() {
+                            chosen = Some(s.clone());
+                        }
+                    }
+                });
+            });
+        if let Some(s) = chosen {
+            self.apply_suggestion(ctx, &s);
+        }
+    }
+
+    /// Aktive Filter als entfernbare Chips.
+    fn filter_chips(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if self.filter.is_default() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let v = ui.visuals().clone();
+            let accent = v.selection.bg_fill;
+            let fill = accent.gamma_multiply(0.18);
+            let stroke = Stroke::new(1.0_f32, accent.gamma_multiply(0.6));
+            let fg = v.strong_text_color();
+            ui.label(RichText::new("Filter:").weak());
+            let f = self.filter.clone();
+            match f.category {
+                CategoryFilter::All => {}
+                CategoryFilter::Uncategorized => {
+                    if chip(ui, "📥 Unkategorisiert  ✖", fill, fg, stroke).clicked() {
+                        actions.push(Action::CategoryFilter(CategoryFilter::All));
+                    }
+                }
+                CategoryFilter::Category(id) => {
+                    if chip(
+                        ui,
+                        format!("● {}  ✖", self.category_name(id)),
+                        cat_color(id).gamma_multiply(0.3),
+                        fg,
+                        Stroke::new(1.0_f32, cat_color(id)),
+                    )
+                    .clicked()
+                    {
+                        actions.push(Action::CategoryFilter(CategoryFilter::All));
+                    }
+                }
+            }
+            if let Some(t) = f.tag {
+                if chip(ui, format!("# {}  ✖", self.tag_name(t)), fill, fg, stroke).clicked() {
+                    actions.push(Action::ToggleTagFilter(t));
+                }
+            }
+            if let Some(y) = f.year {
+                if chip(ui, format!("📅 {y}  ✖"), fill, fg, stroke).clicked() {
+                    actions.push(Action::ToggleYear(y));
+                }
+            }
+            if let Some(r) = f.root {
+                let name = self
+                    .roots
+                    .iter()
+                    .find(|x| x.id == r)
+                    .map(|x| root_label(&x.path))
+                    .unwrap_or_default();
+                if chip(ui, format!("📁 {name}  ✖"), fill, fg, stroke).clicked() {
+                    actions.push(Action::ToggleRoot(r));
+                }
+            }
+            let mut remove_term = None;
+            for (i, t) in search::parse(&f.query, f.scope).iter().enumerate() {
+                let neg = if t.negate { "nicht " } else { "" };
+                if chip(
+                    ui,
+                    format!("🔍 {}: {neg}{}  ✖", t.scope.label(), t.value),
+                    fill,
+                    fg,
+                    stroke,
+                )
+                .clicked()
+                {
+                    remove_term = Some(i);
+                }
+            }
+            if let Some(i) = remove_term {
+                self.remove_search_term(i);
+            }
+            if ui.link("Alle zurücksetzen").clicked() {
+                actions.push(Action::ResetFilters);
+            }
+        });
+    }
+
+    // ================================================================ Statusleiste
+
+    pub(super) fn status_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let frame =
+            egui::Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(14, 5));
+        egui::TopBottomPanel::bottom("status").frame(frame).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(job) = &self.scan {
+                    let p = &job.progress;
+                    let root = p.current_root.lock().map(|s| root_label(&s)).unwrap_or_default();
+                    match p.phase.load(Ordering::Relaxed) {
+                        scanner::PHASE_WALK => {
+                            ui.spinner();
+                            ui.label(format!("Durchsuche „{root}“ … {} Fotos gefunden", fmt_count(p.found.load(Ordering::Relaxed))));
+                        }
+                        scanner::PHASE_ANALYZE => {
+                            let total = p.to_process.load(Ordering::Relaxed);
+                            let done = p.processed.load(Ordering::Relaxed);
+                            ui.add(
+                                egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                                    .desired_width(240.0)
+                                    .corner_radius(CornerRadius::same(6))
+                                    .text(format!("Analysiere {} / {}", fmt_count(done), fmt_count(total))),
+                            );
+                        }
+                        _ => {
+                            ui.spinner();
+                            ui.label("Aktualisiere Index …");
+                        }
+                    }
+                    if ui.small_button("Abbrechen").clicked() {
+                        p.cancel.store(true, Ordering::Relaxed);
+                    }
+                    ui.separator();
+                }
+                if let Some(job) = &self.export {
+                    let total = job.progress.total.load(Ordering::Relaxed);
+                    let done = job.progress.done.load(Ordering::Relaxed);
+                    ui.add(
+                        egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                            .desired_width(220.0)
+                            .corner_radius(CornerRadius::same(6))
+                            .text(format!("{}: {} / {}", job.label, fmt_count(done), fmt_count(total))),
+                    );
+                    if ui.small_button("Abbrechen").clicked() {
+                        job.progress.cancel.store(true, Ordering::Relaxed);
+                    }
+                    ui.separator();
+                }
+                if self.scan.is_none() && self.stats.outdated > 0 {
+                    let text = format!("⚠ {} Fotos ohne Objektiv-Daten – jetzt neu einlesen", fmt_count(self.stats.outdated));
+                    if ui.add(egui::Label::new(RichText::new(text).color(ui.visuals().warn_fg_color)).sense(Sense::click()))
+                        .on_hover_text("Die Fotos wurden mit einer älteren Version indiziert. Ein Scan ergänzt Objektiv-Infos.")
+                        .clicked()
+                    {
+                        actions.push(Action::Scan(self.roots.iter().map(|r| r.id).collect()));
+                    }
+                    ui.separator();
+                }
+                ui.add(egui::Label::new(RichText::new(&self.status).weak()).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} von {} Fotos · {}",
+                            fmt_count(self.ids.len() as u64),
+                            fmt_count(self.stats.photos),
+                            human_bytes(self.stats.bytes)
+                        ))
+                        .weak(),
+                    );
+                    if !self.selection.is_empty() {
+                        ui.label(RichText::new(format!("{} ausgewählt", fmt_count(self.selection.len() as u64))).color(ui.visuals().selection.bg_fill).strong());
+                    }
+                });
+            });
+        });
+    }
+
+    // ================================================================ Seitenleiste
+
+    pub(super) fn sidebar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let frame =
+            egui::Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(10, 4));
+        egui::SidePanel::left("sidebar")
+            .resizable(true)
+            .default_width(260.0)
+            .width_range(210.0..=420.0)
+            .frame(frame)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.side_library(ui, actions);
+                        self.side_categories(ui, actions);
+                        self.side_tags(ui, actions);
+                        self.side_roots(ui, actions);
+                        self.side_years(ui, actions);
+                        ui.add_space(12.0);
+                    });
+            });
+    }
+
+    fn side_library(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        section(ui, "Bibliothek");
+        if nav_item(
+            ui,
+            NavItem {
+                icon: Some("🖼"),
+                label: "Alle Fotos",
+                count: Some(self.stats.photos),
+                selected: self.filter.is_default(),
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            actions.push(Action::ResetFilters);
+        }
+        if nav_item(
+            ui,
+            NavItem {
+                icon: Some("📥"),
+                label: "Unkategorisiert",
+                count: Some(self.stats.uncategorized),
+                selected: self.filter.category == CategoryFilter::Uncategorized,
+                ..Default::default()
+            },
+        )
+        .on_hover_text("Ideal zum Durcharbeiten: Fotos ohne Kategorie")
+        .clicked()
+        {
+            actions.push(Action::CategoryFilter(
+                if self.filter.category == CategoryFilter::Uncategorized {
+                    CategoryFilter::All
+                } else {
+                    CategoryFilter::Uncategorized
+                },
+            ));
+        }
+    }
+
+    fn side_categories(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        section(ui, "Kategorien");
+        let cats = self.categories.clone();
+        for c in &cats {
+            if let Some(Rename::Category(rid, text)) = &mut self.rename {
+                if *rid == c.id {
+                    let resp =
+                        ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                    resp.request_focus();
+                    if resp.lost_focus() {
+                        actions.push(Action::FinishRename);
+                    }
+                    continue;
+                }
+            }
+            let selected = self.filter.category == CategoryFilter::Category(c.id);
+            let resp = nav_item(
+                ui,
+                NavItem {
+                    dot: Some(cat_color(c.id)),
+                    label: &c.name,
+                    count: Some(c.count),
+                    kbd: c.hotkey,
+                    selected,
+                    ..Default::default()
+                },
+            );
+            if resp.clicked() {
+                actions.push(Action::CategoryFilter(if selected {
+                    CategoryFilter::All
+                } else {
+                    CategoryFilter::Category(c.id)
+                }));
+            }
+            resp.on_hover_text(match c.hotkey {
+                Some(k) => format!("Taste {k} weist die Auswahl zu · Rechtsklick für Optionen"),
+                None => "Rechtsklick für Optionen".into(),
+            })
+            .context_menu(|ui| {
+                if ui.button("✔ Auswahl zuweisen / entfernen").clicked() {
+                    actions.push(Action::ToggleCategory(c.id));
+                    ui.close_menu();
+                }
+                ui.menu_button("⌨ Tastenkürzel", |ui| {
+                    for k in 1..=9u8 {
+                        if ui
+                            .selectable_label(c.hotkey == Some(k), k.to_string())
+                            .clicked()
+                        {
+                            actions.push(Action::SetHotkey(c.id, Some(k)));
+                            ui.close_menu();
+                        }
+                    }
+                    if ui.button("keins").clicked() {
+                        actions.push(Action::SetHotkey(c.id, None));
+                        ui.close_menu();
+                    }
+                });
+                if ui.button("✏ Umbenennen").clicked() {
+                    actions.push(Action::StartRename(Rename::Category(c.id, c.name.clone())));
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("📤 Exportieren (kopieren) …").clicked() {
+                    actions.push(Action::AskExport(
+                        ExportSource::Category(c.id),
+                        ExportMode::Copy,
+                    ));
+                    ui.close_menu();
+                }
+                if ui.button("📦 Exportieren (verschieben) …").clicked() {
+                    actions.push(Action::AskExport(
+                        ExportSource::Category(c.id),
+                        ExportMode::Move,
+                    ));
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("🗑 Löschen").clicked() {
+                    actions.push(Action::AskDeleteCategory(c.id));
+                    ui.close_menu();
+                }
+            });
+        }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.new_category)
+                    .hint_text("➕ Neue Kategorie")
+                    .desired_width(ui.available_width()),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                actions.push(Action::CreateCategory);
+            }
+        });
+    }
+
+    fn side_tags(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        section(ui, "Tags");
+        if let Some(Rename::Tag(_, text)) = &mut self.rename {
+            let resp = ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Neuer Name"),
+            );
+            resp.request_focus();
+            if resp.lost_focus() {
+                actions.push(Action::FinishRename);
+            }
+        }
+        if self.tags.is_empty() {
+            ui.label(
+                RichText::new(
+                    "Noch keine Tags. Wähle Fotos aus und drücke T, um z. B. „Natur“ zu vergeben.",
+                )
+                .weak()
+                .size(12.5),
+            );
+            return;
+        }
+        let tags = self.tags.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            let v = ui.visuals().clone();
+            for t in &tags {
+                let selected = self.filter.tag == Some(t.id);
+                let (fill, fg, stroke) = if selected {
+                    (v.selection.bg_fill, Color32::WHITE, Stroke::NONE)
+                } else {
+                    (
+                        v.widgets.inactive.weak_bg_fill,
+                        v.text_color(),
+                        Stroke::NONE,
+                    )
+                };
+                let resp = chip(
+                    ui,
+                    format!("#{}  {}", t.name, fmt_count(t.count)),
+                    fill,
+                    fg,
+                    stroke,
+                );
+                if resp.clicked() {
+                    actions.push(Action::ToggleTagFilter(t.id));
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("➕ Auswahl taggen").clicked() {
+                        actions.push(Action::AddTag(t.name.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button("➖ Von Auswahl entfernen").clicked() {
+                        actions.push(Action::RemoveTag(t.id));
+                        ui.close_menu();
+                    }
+                    if ui.button("✏ Umbenennen").clicked() {
+                        actions.push(Action::StartRename(Rename::Tag(t.id, t.name.clone())));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("📤 Exportieren (kopieren) …").clicked() {
+                        actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Copy));
+                        ui.close_menu();
+                    }
+                    if ui.button("📦 Exportieren (verschieben) …").clicked() {
+                        actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Move));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("🗑 Tag löschen").clicked() {
+                        actions.push(Action::AskDeleteTag(t.id));
+                        ui.close_menu();
+                    }
+                });
+            }
+        });
+    }
+
+    fn side_roots(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        section(ui, "Ordner");
+        let scanning = self.scan.is_some();
+        for r in &self.roots {
+            let reachable = std::path::Path::new(&r.path).is_dir();
+            let label = root_label(&r.path);
+            let selected = self.filter.root == Some(r.id);
+            let resp = nav_item(
+                ui,
+                NavItem {
+                    icon: Some("📁"),
+                    label: &label,
+                    count: Some(r.count),
+                    selected,
+                    warn: !reachable,
+                    ..Default::default()
+                },
+            );
+            if resp.clicked() {
+                actions.push(Action::ToggleRoot(r.id));
+            }
+            let tip = match (&r.last_scan, reachable) {
+                (_, false) => format!("{}\nNicht erreichbar – Laufwerk getrennt?", r.path),
+                (Some(s), _) => format!("{}\nZuletzt gescannt: {s} (UTC)", r.path),
+                (None, _) => format!("{}\nNoch nie gescannt", r.path),
+            };
+            resp.on_hover_text(tip).context_menu(|ui| {
+                if ui
+                    .add_enabled(!scanning, egui::Button::new("🔄 Neu scannen"))
+                    .clicked()
+                {
+                    actions.push(Action::Scan(vec![r.id]));
+                    ui.close_menu();
+                }
+                if ui.button("📂 Im Explorer öffnen").clicked() {
+                    actions.push(Action::Reveal(r.path.clone()));
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("✖ Aus Bibliothek entfernen").clicked() {
+                    actions.push(Action::AskRemoveRoot(r.id));
+                    ui.close_menu();
+                }
+            });
+        }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if ui.button("➕ Hinzufügen").clicked() {
+                actions.push(Action::AddRoot);
+            }
+            if ui
+                .add_enabled(
+                    !scanning && !self.roots.is_empty(),
+                    egui::Button::new("🔄 Alle scannen"),
+                )
+                .clicked()
+            {
+                actions.push(Action::Scan(self.roots.iter().map(|r| r.id).collect()));
+            }
+        });
+    }
+
+    fn side_years(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        if self.years.is_empty() {
+            return;
+        }
+        section(ui, "Jahre");
+        for (y, n) in &self.years {
+            let label = y.to_string();
+            if nav_item(
+                ui,
+                NavItem {
+                    icon: Some("📅"),
+                    label: &label,
+                    count: Some(*n),
+                    selected: self.filter.year == Some(*y),
+                    ..Default::default()
+                },
+            )
+            .clicked()
+            {
+                actions.push(Action::ToggleYear(*y));
+            }
+        }
+    }
+
+    // ================================================================ Info-Bereich
+
+    pub(super) fn inspector(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let frame =
+            egui::Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(14, 10));
+        egui::SidePanel::right("inspector")
+            .resizable(true)
+            .default_width(300.0)
+            .width_range(240.0..=480.0)
+            .frame(frame)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.inspector_body(ui, actions);
+                    });
+            });
+    }
+
+    fn inspector_body(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let targets = self.targets();
+        let n = targets.len();
+        if n == 0 {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("ℹ").size(36.0).weak());
+                ui.label(
+                    RichText::new("Wähle ein Foto aus, um Details, Kategorien und Tags zu sehen.")
+                        .weak(),
+                );
+            });
+            return;
+        }
+        let inspect = n <= INSPECT_LIMIT;
+        if inspect {
+            self.ensure_meta(&targets);
+        }
+        let metas: Vec<&Photo> = if inspect {
+            targets.iter().filter_map(|id| self.meta.get(id)).collect()
+        } else {
+            Vec::new()
+        };
+        let v = ui.visuals().clone();
+
+        // ---- Kopf: Bild + Details
+        if n == 1 {
+            let id = targets[0];
+            let tex = self
+                .preview
+                .as_ref()
+                .and_then(|p| p.tex.as_ref())
+                .filter(|(tid, _)| *tid == id)
+                .map(|(_, t)| t)
+                .or_else(|| self.textures.get(&id).map(|(t, _)| t));
+            if let Some(tex) = tex {
+                let ts = tex.size_vec2();
+                let w = ui.available_width();
+                let h = (w * ts.y / ts.x).min(w * 1.2);
+                let size = ts * (h / ts.y).min(w / ts.x);
+                ui.vertical_centered(|ui| {
+                    ui.add(
+                        egui::Image::new((tex.id(), size)).corner_radius(CornerRadius::same(10)),
+                    );
+                });
+                ui.add_space(6.0);
+            }
+            if let Some(m) = metas.first() {
+                ui.label(RichText::new(&m.name).size(16.0).strong());
+                ui.add_space(4.0);
+                egui::Grid::new("details")
+                    .num_columns(2)
+                    .spacing([10.0, 5.0])
+                    .show(ui, |ui| {
+                        let row = |ui: &mut egui::Ui, k: &str, val: String| {
+                            ui.label(RichText::new(k).weak());
+                            ui.add(egui::Label::new(val).wrap());
+                            ui.end_row();
+                        };
+                        row(
+                            ui,
+                            "Datum",
+                            format!("{}{}", m.date, if m.date_exif { "" } else { " (Datei)" }),
+                        );
+                        row(ui, "Kamera", m.camera.clone().unwrap_or_else(|| "–".into()));
+                        row(ui, "Objektiv", m.lens.clone().unwrap_or_else(|| "–".into()));
+                        if let (Some(w), Some(h)) = (m.width, m.height) {
+                            row(
+                                ui,
+                                "Auflösung",
+                                format!("{w} × {h} px ({:.1} MP)", w as f64 * h as f64 / 1e6)
+                                    .replace('.', ","),
+                            );
+                        }
+                        row(ui, "Größe", human_bytes(m.size));
+                        row(ui, "Ordner", m.dir.clone());
+                    });
+                if ui.button("📂 Im Explorer zeigen").clicked() {
+                    actions.push(Action::Reveal(m.path.clone()));
+                }
+            }
+        } else {
+            ui.label(
+                RichText::new(format!("{} Fotos ausgewählt", fmt_count(n as u64)))
+                    .size(16.0)
+                    .strong(),
+            );
+            if inspect && metas.len() == n {
+                let bytes: u64 = metas.iter().map(|m| m.size).sum();
+                let min = metas.iter().map(|m| m.date.as_str()).min().unwrap_or("");
+                let max = metas.iter().map(|m| m.date.as_str()).max().unwrap_or("");
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} bis {}",
+                        human_bytes(bytes),
+                        &min[..min.len().min(10)],
+                        &max[..max.len().min(10)]
+                    ))
+                    .weak(),
+                );
+            }
+        }
+
+        // ---- Kategorien
+        section(ui, "Kategorien");
+        if self.categories.is_empty() {
+            ui.label(
+                RichText::new(
+                    "Lege links Kategorien an – sie bekommen automatisch die Tasten 1–9.",
+                )
+                .weak()
+                .size(12.5),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            for c in &self.categories {
+                let have = metas
+                    .iter()
+                    .filter(|m| m.categories.contains(&c.id))
+                    .count();
+                let col = cat_color(c.id);
+                let key = c.hotkey.map(|k| format!("{k} · ")).unwrap_or_default();
+                let (fill, fg, label) = if inspect && have == n {
+                    (col, theme::on_color(col), format!("✔ {key}{}", c.name))
+                } else if have > 0 {
+                    (
+                        col.gamma_multiply(0.35),
+                        v.strong_text_color(),
+                        format!("◐ {key}{}  {have}/{n}", c.name),
+                    )
+                } else {
+                    (
+                        Color32::TRANSPARENT,
+                        v.text_color(),
+                        format!("{key}{}", c.name),
+                    )
+                };
+                if chip(ui, label, fill, fg, Stroke::new(1.0_f32, col))
+                    .on_hover_text("Klicken zum Zuweisen/Entfernen")
+                    .clicked()
+                {
+                    actions.push(Action::ToggleCategory(c.id));
+                }
+            }
+        });
+        if metas.iter().any(|m| !m.categories.is_empty())
+            && ui.small_button("Alle Kategorien entfernen (0)").clicked()
+        {
+            actions.push(Action::ClearCategories);
+        }
+
+        // ---- Tags
+        section(ui, "Tags");
+        let mut tag_counts: Vec<(i64, usize)> = Vec::new();
+        for m in &metas {
+            for t in &m.tags {
+                match tag_counts.iter_mut().find(|(id, _)| id == t) {
+                    Some(e) => e.1 += 1,
+                    None => tag_counts.push((*t, 1)),
+                }
+            }
+        }
+        tag_counts.sort_by_key(|(id, _)| self.tag_name(*id).to_lowercase());
+        if !tag_counts.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                for (id, have) in &tag_counts {
+                    let name = self.tag_name(*id);
+                    let label = if *have == n {
+                        format!("#{name}  ✖")
+                    } else {
+                        format!("#{name}  {have}/{n}  ✖")
+                    };
+                    let fill = if *have == n {
+                        v.selection.bg_fill
+                    } else {
+                        v.selection.bg_fill.gamma_multiply(0.35)
+                    };
+                    if chip(ui, label, fill, Color32::WHITE, Stroke::NONE)
+                        .on_hover_text("Tag von der Auswahl entfernen")
+                        .clicked()
+                    {
+                        actions.push(Action::RemoveTag(*id));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut self.tag_input)
+                .id(egui::Id::new("tag_input"))
+                .hint_text("➕ Tag hinzufügen … (Taste T)")
+                .desired_width(f32::INFINITY),
+        );
+        if self.focus_tag {
+            self.focus_tag = false;
+            resp.request_focus();
+        }
+        if resp.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter))
+            && !self.tag_input.trim().is_empty()
+        {
+            actions.push(Action::AddTag(std::mem::take(&mut self.tag_input)));
+            self.focus_tag = true; // direkt weitere Tags eingeben
+        }
+        // Vorschläge: passende bzw. häufige Tags
+        let typed = self.tag_input.trim().trim_start_matches('#').to_lowercase();
+        let mut sugg: Vec<&Tag> = self
+            .tags
+            .iter()
+            .filter(|t| {
+                !tag_counts
+                    .iter()
+                    .any(|(id, have)| *id == t.id && *have == n)
+            })
+            .filter(|t| typed.is_empty() || t.name.to_lowercase().contains(&typed))
+            .collect();
+        sugg.sort_by_key(|t| std::cmp::Reverse(t.count));
+        sugg.truncate(10);
+        if !sugg.is_empty() {
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(if typed.is_empty() {
+                    "Häufig verwendet"
+                } else {
+                    "Vorschläge"
+                })
+                .size(11.0)
+                .weak(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                for t in sugg {
+                    if chip(
+                        ui,
+                        format!("+ {}", t.name),
+                        Color32::TRANSPARENT,
+                        v.text_color(),
+                        Stroke::new(1.0_f32, v.widgets.hovered.bg_stroke.color),
+                    )
+                    .clicked()
+                    {
+                        actions.push(Action::AddTag(t.name.clone()));
+                        self.tag_input.clear();
+                    }
+                }
+            });
+        }
+        if !inspect {
+            ui.label(RichText::new("Sehr große Auswahl: Tags werden nicht einzeln aufgelistet, Hinzufügen funktioniert aber.").weak().size(12.0));
+        }
+    }
+
+    // ================================================================ Raster
+
+    pub(super) fn grid(&mut self, ui: &mut egui::Ui) {
+        let n = self.ids.len();
+        ui.spacing_mut().item_spacing = vec2(SPACING, SPACING);
+        // Spaltenzahl aus der Wunschgröße, dann Kacheln auf die volle Breite verteilen
+        let avail = ui.available_width() - 2.0;
+        let cols = ((avail + SPACING) / (self.thumb_px + SPACING))
+            .floor()
+            .max(1.0) as usize;
+        let cell = ((avail + SPACING) / cols as f32 - SPACING)
+            .floor()
+            .max(40.0);
+        self.cols = cols;
+        self.cell_px = cell;
+        let rows = n.div_ceil(cols);
+
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if let Some(off) = self.pending_scroll.take() {
+            area = area.vertical_scroll_offset(off);
+        }
+        let out = area.show_rows(ui, cell, rows, |ui, range| {
+            let first = range.start * cols;
+            let visible_end = (range.end * cols).min(n);
+            let prefetch_end = ((range.end + 2) * cols).min(n);
+            let ids: Vec<i64> = self.ids[first..prefetch_end].to_vec();
+            self.ensure_meta(&ids);
+            let wanted: Vec<i64> = ids
+                .iter()
+                .copied()
+                .filter(|id| !self.textures.contains_key(id) && !self.failed.contains(id))
+                .collect();
+            self.update_wanted(wanted);
+            for row in range {
+                ui.horizontal(|ui| {
+                    for c in 0..cols {
+                        let idx = row * cols + c;
+                        if idx >= visible_end {
+                            break;
+                        }
+                        self.cell(ui, idx, cell);
+                    }
+                });
+            }
+        });
+        self.scroll_offset = out.state.offset.y;
+        self.viewport_h = out.inner_rect.height();
+    }
+
+    fn cell(&mut self, ui: &mut egui::Ui, idx: usize, size: f32) {
+        let id = self.ids[idx];
+        let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+        if ui.is_rect_visible(rect) {
+            let v = ui.visuals().clone();
+            let accent = v.selection.bg_fill;
+            let selected = self.selection.contains(&id);
+            let hovered = resp.hovered();
+            let painter = ui.painter().clone();
+            painter.rect_filled(rect, 10.0, theme::tile(&v));
+
+            if let Some((tex, used)) = self.textures.get_mut(&id) {
+                *used = self.frame_no;
+                let ts = tex.size_vec2();
+                if self.crop_tiles {
+                    // Quadratisch zuschneiden (zentriert) – ruhiges, lückenloses Raster
+                    let a = ts.x / ts.y;
+                    let uv = if a > 1.0 {
+                        Rect::from_min_max(
+                            pos2((1.0 - 1.0 / a) / 2.0, 0.0),
+                            pos2((1.0 + 1.0 / a) / 2.0, 1.0),
+                        )
+                    } else {
+                        Rect::from_min_max(pos2(0.0, (1.0 - a) / 2.0), pos2(1.0, (1.0 + a) / 2.0))
+                    };
+                    egui::Image::new((tex.id(), rect.size()))
+                        .uv(uv)
+                        .corner_radius(CornerRadius::same(10))
+                        .paint_at(ui, rect);
+                } else {
+                    let inner = rect.shrink(5.0);
+                    let scale = (inner.width() / ts.x).min(inner.height() / ts.y);
+                    let r = Rect::from_center_size(inner.center(), ts * scale);
+                    egui::Image::new((tex.id(), r.size()))
+                        .corner_radius(CornerRadius::same(6))
+                        .paint_at(ui, r);
+                }
+            } else {
+                let label = if self.failed.contains(&id) {
+                    self.meta
+                        .get(&id)
+                        .and_then(|m| {
+                            std::path::Path::new(&m.name)
+                                .extension()
+                                .map(|e| e.to_string_lossy().to_uppercase())
+                        })
+                        .unwrap_or_else(|| "?".into())
+                } else {
+                    "…".to_string()
+                };
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(15.0),
+                    v.weak_text_color(),
+                );
+            }
+
+            if hovered && !selected {
+                painter.rect_filled(rect, 10.0, Color32::from_white_alpha(10));
+            }
+            let meta = self.meta.get(&id);
+            // Name beim Überfahren
+            let mut dots_y = rect.bottom() - 13.0;
+            if hovered {
+                if let Some(m) = meta {
+                    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 26.0), rect.max);
+                    painter.rect_filled(
+                        bar,
+                        CornerRadius {
+                            nw: 0,
+                            ne: 0,
+                            sw: 10,
+                            se: 10,
+                        },
+                        Color32::from_black_alpha(165),
+                    );
+                    let g = theme::elide(
+                        ui,
+                        &m.name,
+                        FontId::proportional(12.0),
+                        Color32::WHITE,
+                        bar.width() - 16.0,
+                    );
+                    painter.galley(
+                        pos2(bar.left() + 8.0, bar.center().y - g.size().y / 2.0),
+                        g,
+                        Color32::WHITE,
+                    );
+                    dots_y = bar.top() - 9.0;
+                }
+            }
+            if let Some(m) = meta {
+                // Kategorie-Punkte unten links
+                let mut x = rect.left() + 13.0;
+                for cid in &m.categories {
+                    let p = pos2(x, dots_y);
+                    painter.circle_filled(p, 6.0, cat_color(*cid));
+                    painter.circle_stroke(
+                        p,
+                        6.0,
+                        Stroke::new(1.5_f32, Color32::from_black_alpha(150)),
+                    );
+                    x += 14.0;
+                }
+                // Tag-Anzahl oben links
+                if !m.tags.is_empty() {
+                    let text = format!("# {}", m.tags.len());
+                    let g =
+                        painter.layout_no_wrap(text, FontId::proportional(11.0), Color32::WHITE);
+                    let pill = Rect::from_min_size(
+                        rect.left_top() + vec2(9.0, 9.0),
+                        vec2(g.size().x + 12.0, 18.0),
+                    );
+                    painter.rect_filled(pill, 9.0, Color32::from_black_alpha(150));
+                    painter.galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
+                }
+            }
+            if selected {
+                painter.rect_stroke(
+                    rect,
+                    10.0,
+                    Stroke::new(3.0_f32, accent),
+                    egui::StrokeKind::Inside,
+                );
+                let c = rect.right_top() + vec2(-15.0, 15.0);
+                painter.circle_filled(c, 10.0, accent);
+                painter.text(
+                    c,
+                    Align2::CENTER_CENTER,
+                    "✔",
+                    FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+            } else if self.cursor == Some(idx) {
+                painter.rect_stroke(
+                    rect,
+                    10.0,
+                    Stroke::new(1.5_f32, accent.gamma_multiply(0.7)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+        if resp.double_clicked() {
+            self.open_preview(idx);
+        } else if resp.clicked() {
+            let m = ui.input(|i| i.modifiers);
+            self.click(idx, m);
+        }
+    }
+
+    // ================================================================ Leerer Zustand
+
+    pub(super) fn empty_state(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.25).max(20.0));
+            if self.roots.is_empty() {
+                ui.add(egui::Image::new((self.logo.id(), vec2(112.0, 112.0))));
+                ui.add_space(12.0);
+                ui.label(RichText::new("Willkommen bei Phototool").size(26.0).strong());
+                ui.add_space(4.0);
+                ui.label(RichText::new("Füge einen Fotoordner hinzu – auch mehrere Terabyte sind kein Problem.\nDer Scan startet automatisch und läuft im Hintergrund.").weak());
+                ui.add_space(16.0);
+                let btn = egui::Button::new(RichText::new("📁  Fotoordner hinzufügen").size(16.0).color(Color32::WHITE))
+                    .fill(ui.visuals().selection.bg_fill)
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(vec2(240.0, 42.0));
+                if ui.add(btn).clicked() {
+                    actions.push(Action::AddRoot);
+                }
+            } else if self.scan.is_some() {
+                ui.spinner();
+                ui.label(RichText::new("Fotos werden eingelesen …").size(18.0));
+            } else {
+                ui.label(RichText::new("🔍").size(48.0).weak());
+                ui.label(RichText::new("Keine Fotos gefunden").size(20.0).strong());
+                ui.label(RichText::new("Für diese Filter- und Suchkombination gibt es keine Treffer.").weak());
+                ui.add_space(10.0);
+                if ui.button("Filter zurücksetzen").clicked() {
+                    actions.push(Action::ResetFilters);
+                }
+            }
+        });
+    }
+
+    // ================================================================ Einzelansicht
+
+    pub(super) fn preview_view(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let Some(idx) = self.preview.as_ref().map(|p| p.index) else {
+            return;
+        };
+        let Some(&id) = self.ids.get(idx) else {
+            self.preview = None;
+            return;
+        };
+        self.ensure_meta(&[id]);
+        let meta = self.meta.get(&id).cloned();
+        let n = self.ids.len();
+        let mut nav: Option<isize> = None;
+        let mut close = false;
+
+        ui.horizontal(|ui| {
+            if ui.button("⬅ Übersicht").on_hover_text("Esc").clicked() {
+                close = true;
+            }
+            ui.label(
+                RichText::new(format!(
+                    "{} / {}",
+                    fmt_count(idx as u64 + 1),
+                    fmt_count(n as u64)
+                ))
+                .weak(),
+            );
+            if let Some(m) = &meta {
+                ui.separator();
+                ui.label(RichText::new(&m.name).strong());
+                ui.label(RichText::new(&m.date).weak());
+            }
+        });
+        ui.add_space(4.0);
+        // Kategorie-Leiste
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            let v = ui.visuals().clone();
+            for c in &self.categories {
+                let on = meta.as_ref().is_some_and(|m| m.categories.contains(&c.id));
+                let key = c.hotkey.map(|k| format!("{k} · ")).unwrap_or_default();
+                let col = cat_color(c.id);
+                let (fill, fg) = if on {
+                    (col, theme::on_color(col))
+                } else {
+                    (Color32::TRANSPARENT, v.text_color())
+                };
+                if chip(
+                    ui,
+                    format!("{key}{}", c.name),
+                    fill,
+                    fg,
+                    Stroke::new(1.0_f32, col),
+                )
+                .clicked()
+                {
+                    actions.push(Action::ToggleCategory(c.id));
+                }
+            }
+            if let Some(m) = &meta {
+                for t in &m.tags {
+                    chip(
+                        ui,
+                        format!("#{}", self.tag_name(*t)),
+                        v.selection.bg_fill.gamma_multiply(0.3),
+                        v.strong_text_color(),
+                        Stroke::NONE,
+                    );
+                }
+            }
+        });
+        ui.add_space(6.0);
+
+        let avail = ui.available_rect_before_wrap();
+        let resp = ui.allocate_rect(avail, Sense::click());
+        let p = self.preview.as_ref().expect("Vorschau offen");
+        let tex = p
+            .tex
+            .as_ref()
+            .filter(|(tid, _)| *tid == id)
+            .map(|(_, t)| t)
+            .or_else(|| self.textures.get(&id).map(|(t, _)| t));
+        if let Some(tex) = tex {
+            let ts = tex.size_vec2();
+            let scale = (avail.width() / ts.x).min(avail.height() / ts.y);
+            let r = Rect::from_center_size(avail.center(), ts * scale);
+            egui::Image::new((tex.id(), r.size()))
+                .corner_radius(CornerRadius::same(8))
+                .paint_at(ui, r);
+        }
+        let loading = p.tex.as_ref().is_none_or(|(tid, _)| *tid != id);
+        if let Some((eid, err)) = &p.error {
+            if *eid == id && tex.is_none() {
+                ui.painter().text(
+                    avail.center(),
+                    Align2::CENTER_CENTER,
+                    format!("Vorschau nicht möglich:\n{err}"),
+                    FontId::proportional(16.0),
+                    ui.visuals().warn_fg_color,
+                );
+            }
+        } else if loading {
+            ui.put(
+                Rect::from_center_size(avail.right_top() + vec2(-24.0, 24.0), vec2(20.0, 20.0)),
+                egui::Spinner::new(),
+            );
+        }
+        // Schwebende Navigationsknöpfe
+        let hover_pos = ui.input(|i| i.pointer.hover_pos());
+        for (dir, x, glyph) in [
+            (-1isize, avail.left() + 34.0, "◀"),
+            (1, avail.right() - 34.0, "▶"),
+        ] {
+            let enabled = if dir < 0 { idx > 0 } else { idx + 1 < n };
+            if !enabled {
+                continue;
+            }
+            let c = pos2(x, avail.center().y);
+            let near = hover_pos
+                .is_some_and(|p| (p.x - x).abs() < avail.width() * 0.2 && avail.contains(p));
+            let alpha = if near { 200 } else { 90 };
+            ui.painter()
+                .circle_filled(c, 22.0, Color32::from_black_alpha(alpha));
+            ui.painter().text(
+                c,
+                Align2::CENTER_CENTER,
+                glyph,
+                FontId::proportional(18.0),
+                Color32::WHITE,
+            );
+        }
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let rel = (pos.x - avail.left()) / avail.width();
+                if rel < 0.33 {
+                    nav = Some(-1);
+                } else if rel > 0.67 {
+                    nav = Some(1);
+                }
+            }
+        }
+        if resp.double_clicked() {
+            close = true;
+        }
+        if let Some(d) = nav {
+            self.move_cursor(d, false);
+        }
+        if close {
+            self.preview = None;
+        }
+    }
+
+    // ================================================================ Dialoge
+
+    pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
+        let Some(mut c) = self.confirm.take() else {
+            return;
+        };
+        let mut decision: Option<bool> = None;
+        egui::Window::new("Bitte bestätigen")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                match &mut c {
+                    Confirm::RemoveRoot { path, .. } => {
+                        ui.label(RichText::new(format!("Ordner „{path}“ aus der Bibliothek entfernen?")).strong());
+                        ui.label("Die Dateien bleiben unangetastet, aber Kategorien und Tags dieser Fotos gehen verloren.");
+                    }
+                    Confirm::DeleteCategory { name, count, .. } => {
+                        ui.label(RichText::new(format!("Kategorie „{name}“ löschen?")).strong());
+                        ui.label(format!("{} Zuordnungen werden entfernt. Die Dateien bleiben erhalten.", fmt_count(*count)));
+                    }
+                    Confirm::DeleteTag { name, count, .. } => {
+                        ui.label(RichText::new(format!("Tag „#{name}“ löschen?")).strong());
+                        ui.label(format!("Der Tag wird von {} Fotos entfernt. Die Dateien bleiben erhalten.", fmt_count(*count)));
+                    }
+                    Confirm::Export { name, count, dest, mode, by_year, .. } => {
+                        let verb = if *mode == ExportMode::Move { "verschieben" } else { "kopieren" };
+                        ui.label(RichText::new(format!("{} Fotos aus „{name}“ {verb} nach:", fmt_count(*count))).strong());
+                        ui.monospace(dest.join(sanitize_filename(name)).display().to_string());
+                        ui.checkbox(by_year, "Unterordner pro Jahr anlegen");
+                        if *mode == ExportMode::Move {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                "Die Originaldateien werden verschoben. Der Zielordner wird automatisch in die \
+                                 Bibliothek aufgenommen, damit Kategorien und Tags erhalten bleiben.",
+                            );
+                        }
+                    }
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let yes = egui::Button::new(RichText::new("Ja, ausführen").color(Color32::WHITE))
+                        .fill(ui.visuals().selection.bg_fill);
+                    if ui.add(yes).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Abbrechen").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        decision = Some(false);
+                    }
+                });
+            });
+        match decision {
+            None => self.confirm = Some(c),
+            Some(false) => {}
+            Some(true) => self.confirm_yes(c),
+        }
+    }
+
+    pub(super) fn help_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_help;
+        egui::Window::new("⌨ Tastenkürzel & Suche")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                egui::Grid::new("keys").num_columns(2).spacing([24.0, 6.0]).striped(true).show(ui, |ui| {
+                    for (k, d) in HOTKEY_HELP {
+                        ui.label(RichText::new(k).monospace().strong());
+                        ui.label(d);
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(10.0);
+                ui.label(RichText::new("Such-Syntax").strong());
+                egui::Grid::new("syntax").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                    for (k, d) in [
+                        ("kamera:sony", "Kameramodell enthält „sony“"),
+                        ("objektiv:\"24-70\"", "Objektiv (Anführungszeichen bei Leerzeichen)"),
+                        ("kategorie:urlaub", "Kategorie"),
+                        ("tag:natur  oder  #natur", "Tag"),
+                        ("name:IMG_12", "Dateiname"),
+                        ("pfad:2023", "Ordnerpfad"),
+                        ("-tag:privat", "Ausschließen"),
+                    ] {
+                        ui.label(RichText::new(k).monospace());
+                        ui.label(d);
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new("Mehrere Begriffe müssen alle zutreffen. Freie Wörter werden im links neben dem Suchfeld gewählten Bereich gesucht.").weak().size(12.5));
+            });
+        self.show_help = open;
+    }
+}

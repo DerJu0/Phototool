@@ -2,8 +2,8 @@ mod gui;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use phototool::db::Db;
-use phototool::export::{export_category, ExportMode, ExportProgress};
+use phototool::db::{Db, Filter};
+use phototool::export::{export, ExportMode, ExportProgress, ExportSource};
 use phototool::library::Library;
 use phototool::scanner::{self, ScanProgress};
 use phototool::thumbs::ThumbCache;
@@ -51,13 +51,39 @@ enum Cmd {
     },
     /// Statistik der Bibliothek anzeigen
     Stats,
-    /// Kategorien auflisten
-    Categories,
-    /// Kategorie als Ordnerstruktur exportieren: <ZIEL>/<Kategorie>/<Jahr>/
+    /// Kategorien auflisten (oder mit --add anlegen)
+    Categories {
+        /// Neue Kategorie anlegen
+        #[arg(long)]
+        add: Option<String>,
+    },
+    /// Tags auflisten
+    Tags,
+    /// Allen Suchtreffern einen Tag geben, z. B.: phototool tag Natur "pfad:wandern"
+    Tag {
+        /// Name des Tags
+        name: String,
+        /// Suchanfrage (Syntax wie in der Oberfläche)
+        query: String,
+        /// Tag entfernen statt hinzufügen
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Fotos suchen und Pfade ausgeben, z. B.: phototool search "kamera:sony #natur"
+    Search {
+        query: String,
+        /// Maximal so viele Treffer ausgeben
+        #[arg(short, long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// Kategorie oder Tag als Ordnerstruktur exportieren: <ZIEL>/<Name>/<Jahr>/
     Export {
         /// Name der Kategorie
-        #[arg(short, long)]
-        category: String,
+        #[arg(short, long, conflicts_with = "tag", required_unless_present = "tag")]
+        category: Option<String>,
+        /// Name des Tags (statt Kategorie)
+        #[arg(long)]
+        tag: Option<String>,
         /// Zielordner
         #[arg(short, long)]
         to: PathBuf,
@@ -134,8 +160,11 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Categories => {
+        Cmd::Categories { add } => {
             let db = Db::open(&lib.db_path())?;
+            if let Some(name) = add {
+                db.create_category(&name)?;
+            }
             for c in db.categories()? {
                 let key = c
                     .hotkey
@@ -145,23 +174,91 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Tags => {
+            let db = Db::open(&lib.db_path())?;
+            for t in db.tags()? {
+                println!("#{} ({})", t.name, fmt_count(t.count));
+            }
+            Ok(())
+        }
+        Cmd::Tag {
+            name,
+            query,
+            remove,
+        } => {
+            let mut db = Db::open(&lib.db_path())?;
+            let ids = db.query_ids(&Filter {
+                query,
+                ..Default::default()
+            })?;
+            let tag = db.get_or_create_tag(&name)?;
+            db.set_tag(&ids, tag, !remove)?;
+            if remove {
+                db.prune_unused_tags()?;
+            }
+            println!(
+                "#{name} {} {} Fotos",
+                if remove {
+                    "entfernt von"
+                } else {
+                    "vergeben an"
+                },
+                fmt_count(ids.len() as u64)
+            );
+            Ok(())
+        }
+        Cmd::Search { query, limit } => {
+            let db = Db::open(&lib.db_path())?;
+            let ids = db.query_ids(&Filter {
+                query,
+                ..Default::default()
+            })?;
+            let shown = &ids[..ids.len().min(limit)];
+            let mut photos = db.get_photos(shown)?;
+            let order: std::collections::HashMap<i64, usize> =
+                shown.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+            photos.sort_by_key(|p| order[&p.id]);
+            for p in photos {
+                println!(
+                    "{}  {}  {}  {}",
+                    &p.date[..p.date.len().min(10)],
+                    p.camera.as_deref().unwrap_or("-"),
+                    p.lens.as_deref().unwrap_or("-"),
+                    p.path
+                );
+            }
+            eprintln!("{} Treffer", fmt_count(ids.len() as u64));
+            Ok(())
+        }
         Cmd::Export {
             category,
+            tag,
             to,
             move_files,
             flat,
         } => {
             let mut db = Db::open(&lib.db_path())?;
-            let cat = db
-                .category_by_name(&category)?
-                .with_context(|| format!("Kategorie „{category}“ nicht gefunden"))?;
+            let source = if let Some(tag) = tag {
+                ExportSource::Tag(
+                    db.tag_by_name(&tag)?
+                        .with_context(|| format!("Tag „{tag}“ nicht gefunden"))?
+                        .id,
+                )
+            } else {
+                let category = category.unwrap_or_default();
+                ExportSource::Category(
+                    db.category_by_name(&category)?
+                        .with_context(|| format!("Kategorie „{category}“ nicht gefunden"))?
+                        .id,
+                )
+            };
             let mode = if move_files {
                 ExportMode::Move
             } else {
                 ExportMode::Copy
             };
             let progress = ExportProgress::default();
-            let s = export_category(&mut db, cat.id, &to, mode, !flat, &progress)?;
+            let s = export(&mut db, source, &to, mode, !flat, &progress)?;
             println!(
                 "{} übertragen, {} übersprungen, {} Fehler",
                 fmt_count(s.transferred),
