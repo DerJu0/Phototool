@@ -7,7 +7,7 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Sofort startklar:** Die Oberfläche öffnet in Sekundenbruchteilen, auch bei riesigen Bibliotheken.
 * **Inkrementeller Scan:** Nur neue oder geänderte Dateien werden gelesen. Ein erneuter Scan dauert dadurch nur so lange wie das Auflisten der Verzeichnisse.
 * **Schnelle Thumbnails:** Eingebettete EXIF-Vorschauen, JPEG-DCT-Skalierung und ein persistenter Thumbnail-Cache. Bei großen Kacheln (Schieberegler oben rechts) wird automatisch eine schärfere 768-px-Stufe nachgeladen.
-* **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach einer Zuweisung per Taste springt die Auswahl zum nächsten Foto. Klicks im Info-Bereich oder in Menüs bleiben beim aktuellen Foto.
+* **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach einer Zuweisung per Taste springt die Auswahl zum nächsten Foto (abschaltbar unter ⚙ → „Automatisch zum nächsten Foto springen“). Klicks im Info-Bereich oder in Menüs bleiben beim aktuellen Foto.
 * **Kategorien mit Unterkategorien:** z. B. **Tiere** › Katze, Hund. Wer einem Foto eine Unterkategorie gibt, bekommt die Hauptkategorie automatisch dazu.
 * **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie und Unterkategorie, Dateiname, Pfad und Aufnahmedatum (`01.01.2026`, Monat, Jahr, Zeitraum), kombinierbar und mit Ausschluss (`kamera:sony kategorie:tiere -sub:hund`).
 * **Duplikate finden:** bit-identische Dateien und ähnliche Bilder (verkleinert, neu gespeichert, leicht bearbeitet); pro Gruppe das beste behalten, den Rest in den Papierkorb, verschieben oder als „Duplikat“ markieren.
@@ -56,7 +56,7 @@ Kategorien bilden in der Seitenleiste einen Baum, z. B. **TIERE** › Katze, Hun
 * **Export:** Eine Unterkategorie wird nach `Ziel/Tiere/Katze/…` exportiert.
 * Namen von Unterkategorien sind in der ganzen Bibliothek eindeutig. Es kann also nur eine „Katze“ geben, nicht zusätzlich eine unter „Zeichnungen“.
 
-Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. Unterkategorie schon haben (z. B. „Katze 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln und „Nach Tasten-Zuweisung zum nächsten Foto“ einstellen. Die linke Seitenleiste klappt über ☰ (oder `Strg + B`) auf einen schmalen Streifen zusammen.
+Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. Unterkategorie schon haben (z. B. „Katze 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln und „Automatisch zum nächsten Foto springen“ (an/aus) einstellen. Die linke Seitenleiste klappt über ☰ (oder `Strg + B`) auf einen schmalen Streifen zusammen.
 
 ### Mehrfachauswahl und Rechtsklick
 

@@ -121,6 +121,7 @@ impl App {
                             ui.separator();
                             self.accent_picker(ui);
                             ui.separator();
+                            ui.label(RichText::new("ANSICHT").size(11.0).weak());
                             let mut crop = self.crop_tiles;
                             if ui
                                 .checkbox(&mut crop, "Kacheln füllen (zuschneiden)")
@@ -129,15 +130,24 @@ impl App {
                                 self.crop_tiles = crop;
                                 self.save_setting("crop", if crop { "1" } else { "0" });
                             }
+                            ui.separator();
+                            ui.label(RichText::new("SORTIEREN").size(11.0).weak());
                             let mut aa = self.auto_advance;
                             if ui
-                                .checkbox(&mut aa, "Nach Tasten-Zuweisung (1–9) zum nächsten Foto")
-                                .on_hover_text("Gilt nur für Tastenkürzel (1–9, 0, Strg+0–5). Klicks im Info-Bereich oder in Menüs bleiben beim aktuellen Foto.")
+                                .checkbox(&mut aa, "Automatisch zum nächsten Foto springen")
+                                .on_hover_text("Nach einer Zuweisung per Taste (1–9, 0, Strg+0–5) wird das nächste Foto ausgewählt. Klicks mit der Maus bleiben immer beim aktuellen Foto.")
                                 .changed()
                             {
                                 self.auto_advance = aa;
                                 self.save_setting("auto_advance", if aa { "1" } else { "0" });
                             }
+                            ui.label(
+                                RichText::new("   gilt für Tasten 1–9, 0 und Strg+0–5")
+                                    .size(11.0)
+                                    .weak(),
+                            );
+                            ui.separator();
+                            ui.label(RichText::new("BIBLIOTHEK").size(11.0).weak());
                             let mut watch = self.watcher.enabled();
                             if ui
                                 .checkbox(&mut watch, "Ordner automatisch beobachten")
