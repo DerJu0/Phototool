@@ -168,7 +168,14 @@ impl App {
                                         let tg: Vec<String> = tags
                                             .iter()
                                             .filter(|t| m.tags.contains(&t.id))
-                                            .map(|t| format!("#{}", t.name))
+                                            .map(|t| {
+                                                match t.parent.and_then(|p| {
+                                                    categories.iter().find(|c| c.id == p)
+                                                }) {
+                                                    Some(c) => format!("{} › {}", c.name, t.name),
+                                                    None => t.name.clone(),
+                                                }
+                                            })
                                             .collect();
                                         ui.label(RichText::new("Kategorien").weak());
                                         ui.label(if cats.is_empty() {
@@ -177,11 +184,11 @@ impl App {
                                             cats.join(", ")
                                         });
                                         ui.end_row();
-                                        ui.label(RichText::new("Tags").weak());
+                                        ui.label(RichText::new("Unterkategorien").weak());
                                         ui.label(if tg.is_empty() {
                                             "–".into()
                                         } else {
-                                            tg.join(" ")
+                                            tg.join(", ")
                                         });
                                         ui.end_row();
                                     }

@@ -109,10 +109,20 @@ pub fn export(
             db.category(id)?.context("Kategorie existiert nicht")?.name,
             db.photos_in_category(id)?,
         ),
-        ExportSource::Tag(id) => (
-            db.tag(id)?.context("Tag existiert nicht")?.name,
-            db.photos_with_tag(id)?,
-        ),
+        ExportSource::Tag(id) => {
+            let t = db.tag(id)?.context("Unterkategorie existiert nicht")?;
+            // Unterkategorie landet unter ihrer Hauptkategorie: Ziel/Tiere/Katze/
+            let name = match t.parent.and_then(|p| db.category(p).ok().flatten()) {
+                Some(parent) => format!(
+                    "{}{}{}",
+                    sanitize_filename(&parent.name),
+                    std::path::MAIN_SEPARATOR,
+                    sanitize_filename(&t.name)
+                ),
+                None => sanitize_filename(&t.name),
+            };
+            (name, db.photos_with_tag(id)?)
+        }
         ExportSource::Photos(ids) => {
             let mut photos = db.get_photos(&ids)?;
             // Reihenfolge der Auswahl beibehalten
@@ -126,7 +136,11 @@ pub fn export(
     progress.done.store(0, Ordering::Relaxed);
 
     let base = if subfolder {
-        dest.join(sanitize_filename(&name))
+        // Bereits bereinigte Pfadteile (Haupt\Unter) nicht erneut zusammenfassen
+        name.split(std::path::MAIN_SEPARATOR)
+            .fold(dest.to_path_buf(), |p, part| {
+                p.join(sanitize_filename(part))
+            })
     } else {
         dest.to_path_buf()
     };

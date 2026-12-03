@@ -8,9 +8,9 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Inkrementeller Scan:** Nur neue oder geänderte Dateien werden gelesen. Ein erneuter Scan dauert dadurch nur so lange wie das Auflisten der Verzeichnisse.
 * **Schnelle Thumbnails:** Eingebettete EXIF-Vorschauen, JPEG-DCT-Skalierung und ein persistenter Thumbnail-Cache.
 * **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach jeder Zuweisung springt die Auswahl zum nächsten Foto.
-* **Tags:** Freie Schlagwörter wie „Natur“, „Oma“ oder „Sonnenuntergang“, beliebig viele pro Foto, mit Vorschlägen beim Tippen.
-* **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie, Tag, Dateiname, Pfad und Aufnahmedatum (`01.01.2026`, Monat, Jahr, Zeitraum), kombinierbar und mit Ausschluss (`kamera:sony #natur -tag:privat`).
-* **Duplikate finden:** bit-identische Dateien und ähnliche Bilder (verkleinert, neu gespeichert, leicht bearbeitet); pro Gruppe das beste behalten, den Rest in den Papierkorb, verschieben oder taggen.
+* **Kategorien mit Unterkategorien:** z. B. **Tiere** › Katze, Hund. Wer einem Foto eine Unterkategorie gibt, bekommt die Hauptkategorie automatisch dazu.
+* **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie und Unterkategorie, Dateiname, Pfad und Aufnahmedatum (`01.01.2026`, Monat, Jahr, Zeitraum), kombinierbar und mit Ausschluss (`kamera:sony kategorie:tiere -sub:hund`).
+* **Duplikate finden:** bit-identische Dateien und ähnliche Bilder (verkleinert, neu gespeichert, leicht bearbeitet); pro Gruppe das beste behalten, den Rest in den Papierkorb, verschieben oder als „Duplikat“ markieren.
 * **Sterne, Farbmarken, Vergleich:** 0–5 Sterne (`Strg+Zahl`), fünf Farbmarken (`Alt+Zahl`), 2–4 Fotos nebeneinander vergleichen (`C`).
 * **Automatische Beobachtung:** neue, geänderte und gelöschte Fotos werden sofort übernommen – ohne Neuscan.
 * **Statistiken:** Kennzahlen und Diagramme zur Bibliothek (⚙ → Statistiken).
@@ -18,8 +18,8 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Karte:** zeigt anhand der GPS-Daten, wo wie viele Fotos aufgenommen wurden; ein Klick auf einen Punkt zeigt genau diese Fotos.
 * **Wie im Explorer:** Mehrfachauswahl mit Umschalt/Strg, Rechtsklick-Menü mit Bild-Infos und ein Eigenschaften-Fenster mit allen EXIF-Details.
 * **Auswahl kopieren:** beliebig viele markierte Fotos in einem Rutsch in einen anderen Ordner kopieren oder verschieben.
-* **Industrie-Design:** kantige Flächen in Papiergrau und Tintenschwarz, Mono-Beschriftungen, Eckmarkierungen; frei wählbare Akzentfarbe (Standard: Signalgelb, unter ⚙ zehn Vorgaben oder jede beliebige Farbe – die Schrift auf der Akzentfläche passt sich automatisch an); helles und dunkles Design, einklappbare Seitenleiste (☰), Info-Bereich mit Bild, EXIF-Daten, Kategorien und Tags, Filter als entfernbare Chips.
-* **Ordnen statt nur markieren:** Kategorien und Tags lassen sich als Ordnerstruktur `Ziel/Name/Jahr/` exportieren, entweder als Kopie oder durch Verschieben.
+* **Industrie-Design:** kantige Flächen in Papiergrau und Tintenschwarz, Mono-Beschriftungen, Eckmarkierungen; frei wählbare Akzentfarbe (Standard: Signalgelb, unter ⚙ zehn Vorgaben oder jede beliebige Farbe – die Schrift auf der Akzentfläche passt sich automatisch an); helles und dunkles Design, einklappbare Seitenleiste (☰), Info-Bereich mit Bild, EXIF-Daten und Kategorien, Filter als entfernbare Chips.
+* **Ordnen statt nur markieren:** Kategorien und Unterkategorien lassen sich als Ordnerstruktur `Ziel/Tiere/Katze/Jahr/` exportieren, entweder als Kopie oder durch Verschieben.
 * **Sicher:** Originaldateien werden nur beim ausdrücklichen „Verschieben“-Export angefasst. Abgesteckte Laufwerke bleiben samt Kategorien im Index.
 
 ## Installation
@@ -41,28 +41,39 @@ Unter Linux werden zusätzlich die GTK-Header für den Ordnerdialog benötigt:
 1. **Ordner hinzufügen**: Im Startbildschirm auf „Fotoordner hinzufügen“ klicken (später: linke Leiste → Ordner → „➕ Hinzufügen“). Der Scan startet automatisch, und die Fotos erscheinen schon während des Scans.
 2. **Kategorien anlegen**: Einen Namen eingeben und Enter drücken. Die Kategorie bekommt automatisch die nächste freie Taste `1`–`9`.
 3. **Kategorisieren**: Fotos auswählen und die Zifferntaste drücken. Mit derselben Taste wird die Kategorie wieder entfernt.
-4. **Taggen**: `T` drücken (oder ins Feld „Tag hinzufügen“ im Info-Bereich klicken), Namen eingeben, Enter. Bereits verwendete Tags werden vorgeschlagen; ein Klick auf einen Tag-Chip entfernt ihn wieder.
-5. **Filtern**: Kategorie, Tag, Ordner oder Jahr in der linken Leiste anklicken. Aktive Filter erscheinen als Chips unter der Suchleiste und lassen sich einzeln entfernen.
-6. **Exportieren**: Rechtsklick auf eine Kategorie oder einen Tag → „Exportieren (kopieren/verschieben)“.
+4. **Unterkategorien**: Rechtsklick auf eine Kategorie → „Unterkategorie anlegen“ (oder „+ Unterkategorie“ unter der gewählten Kategorie bzw. `Tiere/Katze` ins Feld „Neue Kategorie“ tippen). Zuordnen per Klick auf den Chip im Info-Bereich, per Rechtsklick auf ein Foto oder mit `T` und Eingabe von `Katze` bzw. `Tiere/Katze`.
+5. **Filtern**: Kategorie, Unterkategorie, Ordner oder Jahr in der linken Leiste anklicken. Aktive Filter erscheinen als Chips unter der Suchleiste und lassen sich einzeln entfernen.
+6. **Exportieren**: Rechtsklick auf eine Kategorie oder Unterkategorie → „Exportieren (kopieren/verschieben)“.
 
-Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. einen Tag schon haben (z. B. „Natur 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln und „Nach Zuweisung weiter“ einstellen. Die linke Seitenleiste klappt über ☰ (oder `Strg + B`) auf einen schmalen Streifen zusammen.
+### Kategorien und Unterkategorien
+
+Kategorien bilden in der Seitenleiste einen Baum, z. B. **TIERE** › Katze, Hund. Das Dreieck klappt eine Kategorie auf oder zu.
+
+* **Anlegen:** Rechtsklick auf die Kategorie → „➕ Unterkategorie anlegen“. Alternativ `Tiere/Katze` ins Feld „Neue Kategorie“ tippen; fehlt die Hauptkategorie, wird sie mit angelegt.
+* **Zuordnen:** Wer einem Foto „Katze“ gibt, bekommt „Tiere“ automatisch dazu. Wird „Tiere“ entfernt, verschwinden auch die Unterkategorien vom Foto. Wird die Hauptkategorie gelöscht, werden ihre Unterkategorien mit gelöscht.
+* **Ältere Tags** aus früheren Versionen stehen unter „OHNE HAUPTKATEGORIE“. Per Rechtsklick → „↪ Hauptkategorie“ lassen sie sich einsortieren; die betroffenen Fotos erhalten die Hauptkategorie dann nachträglich.
+* **Suche:** `kategorie:tiere` findet Haupt- und Unterkategorien (also auch alle Katzen), `sub:katze` bzw. `#katze` nur die Unterkategorie.
+* **Export:** Eine Unterkategorie wird nach `Ziel/Tiere/Katze/…` exportiert.
+* Namen von Unterkategorien sind in der ganzen Bibliothek eindeutig. Es kann also nur eine „Katze“ geben, nicht zusätzlich eine unter „Zeichnungen“.
+
+Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. Unterkategorie schon haben (z. B. „Katze 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln und „Nach Zuweisung weiter“ einstellen. Die linke Seitenleiste klappt über ☰ (oder `Strg + B`) auf einen schmalen Streifen zusammen.
 
 ### Mehrfachauswahl und Rechtsklick
 
-Die Auswahl funktioniert wie im Windows-Explorer: **Klick** wählt ein Foto, **Strg + Klick** nimmt einzelne Fotos hinzu oder heraus, **Umschalt + Klick** wählt alles vom zuletzt angeklickten Foto bis zum angeklickten (z. B. 5. bis 10. Foto), **Strg + Umschalt + Klick** ergänzt einen weiteren Bereich, **Strg + A** wählt alles. Sobald mehrere Fotos ausgewählt sind, erscheint über dem Raster eine Leiste, mit der sich Kategorien und Tags für alle auf einmal setzen lassen. Tasten `1`–`9`, `0` und `T` wirken ebenfalls auf die gesamte Auswahl.
+Die Auswahl funktioniert wie im Windows-Explorer: **Klick** wählt ein Foto, **Strg + Klick** nimmt einzelne Fotos hinzu oder heraus, **Umschalt + Klick** wählt alles vom zuletzt angeklickten Foto bis zum angeklickten (z. B. 5. bis 10. Foto), **Strg + Umschalt + Klick** ergänzt einen weiteren Bereich, **Strg + A** wählt alles. Sobald mehrere Fotos ausgewählt sind, erscheint über dem Raster eine Leiste, mit der sich Kategorien und Unterkategorien für alle auf einmal setzen lassen. Tasten `1`–`9`, `0` und `T` wirken ebenfalls auf die gesamte Auswahl.
 
-Ein **Rechtsklick** auf ein Foto zeigt Dateityp, Größe, Auflösung, Aufnahmedatum, Kamera, Objektiv, Standort und Ordner und bietet: Einzelansicht, mit Standard-App öffnen, im Explorer zeigen, Pfad kopieren, auf Karte zeigen, Kategorien und Tags (☑ alle, ◩ einige, ☐ keine) sowie **Eigenschaften** (`Alt + Enter`). Das Eigenschaften-Fenster hat wie unter Windows die Registerkarten „Allgemein“ (Ort, Größe in Bytes, Erstellt/Geändert/Letzter Zugriff) und „Details“ (Blende, Belichtungszeit, ISO, Brennweite, Blitz, Weißabgleich, GPS u. v. m.).
+Ein **Rechtsklick** auf ein Foto zeigt Dateityp, Größe, Auflösung, Aufnahmedatum, Kamera, Objektiv, Standort und Ordner und bietet: Einzelansicht, mit Standard-App öffnen, im Explorer zeigen, Pfad kopieren, auf Karte zeigen, Kategorien samt Unterkategorien (☑ alle, ◩ einige, ☐ keine) sowie **Eigenschaften** (`Alt + Enter`). Das Eigenschaften-Fenster hat wie unter Windows die Registerkarten „Allgemein“ (Ort, Größe in Bytes, Erstellt/Geändert/Letzter Zugriff) und „Details“ (Blende, Belichtungszeit, ISO, Brennweite, Blitz, Weißabgleich, GPS u. v. m.).
 
 ### Auswahl in einen Ordner kopieren
 
-Markierte Fotos lassen sich gemeinsam in einen beliebigen Ordner kopieren: in der gelben Auswahlleiste auf **📤 Kopieren …**, per Rechtsklick → **In Ordner kopieren …** oder mit `Strg + Umschalt + C`. Nach der Ordnerwahl zeigt ein Dialog Ziel und Anzahl; optional entstehen Unterordner pro Jahr. Die Originale bleiben unverändert, gleichnamige Dateien im Ziel werden nie überschrieben (stattdessen `name_1.jpg`). **📦 Verschieben …** verschiebt die Dateien stattdessen und nimmt den Zielordner in die Bibliothek auf, damit Kategorien und Tags erhalten bleiben.
+Markierte Fotos lassen sich gemeinsam in einen beliebigen Ordner kopieren: in der gelben Auswahlleiste auf **📤 Kopieren …**, per Rechtsklick → **In Ordner kopieren …** oder mit `Strg + Umschalt + C`. Nach der Ordnerwahl zeigt ein Dialog Ziel und Anzahl; optional entstehen Unterordner pro Jahr. Die Originale bleiben unverändert, gleichnamige Dateien im Ziel werden nie überschrieben (stattdessen `name_1.jpg`). **📦 Verschieben …** verschiebt die Dateien stattdessen und nimmt den Zielordner in die Bibliothek auf, damit die Kategorien erhalten bleiben.
 
 ### Sterne, Farbmarken und Vergleich
 
 * **Sterne:** `Strg + 1` … `Strg + 5` vergeben 1–5 Sterne, `Strg + 0` entfernt sie – für die Auswahl bzw. das aktuelle Foto. Alternativ im Info-Bereich auf die Sterne klicken oder per Rechtsklick → Bewertung. Auf den Kacheln erscheinen die Sterne unten rechts.
 * **Farbmarken:** `Alt + 1` … `Alt + 5` = Rot, Gelb, Grün, Blau, Violett, `Alt + 0` entfernt die Marke. Auf den Kacheln als farbiger Streifen am oberen Rand.
 * **Filtern:** In der Seitenleiste unter BEWERTUNG „≥ 3★“ usw. bzw. eine Farbe anklicken – oder suchen: `sterne:4` (mindestens 4), `sterne:=5` (genau 5), `sterne:0` (unbewertet), `farbe:rot`.
-* **Vergleichen:** 2–4 Fotos auswählen und `C` drücken (oder „⇆ Vergleichen“ in der Auswahlleiste). Die Fotos erscheinen nebeneinander in großer Vorschau mit Auflösung, Größe, Datum, Sternen und Farbe. `←`/`→` oder Klick wählt das Fokusfoto; Sterne, Farben, Kategorien und Tags wirken auf dieses. `✖` nimmt ein Foto aus dem Vergleich, `Esc` beendet ihn.
+* **Vergleichen:** 2–4 Fotos auswählen und `C` drücken (oder „⇆ Vergleichen“ in der Auswahlleiste). Die Fotos erscheinen nebeneinander in großer Vorschau mit Auflösung, Größe, Datum, Sternen und Farbe. `←`/`→` oder Klick wählt das Fokusfoto; Sterne, Farben und Kategorien wirken auf dieses. `✖` nimmt ein Foto aus dem Vergleich, `Esc` beendet ihn.
 
 ### Duplikate
 
@@ -79,7 +90,7 @@ Phototool beobachtet die Fotoordner im Hintergrund (Standard: an, abschaltbar un
 
 ### Statistiken
 
-⚙ → **📊 Statistiken …** zeigt Kennzahlen (Anzahl, Speicher, Zeitraum, Anteil mit EXIF-Datum, Standort, Kamera, Kategorie, Tag, Bewertung) und Diagramme: Fotos pro Jahr, Monat, Wochentag und Tageszeit, Kameras, Objektive, Dateitypen, Sterne, Farbmarken und die größten Ordner.
+⚙ → **📊 Statistiken …** zeigt Kennzahlen (Anzahl, Speicher, Zeitraum, Anteil mit EXIF-Datum, Standort, Kamera, Kategorie, Unterkategorie, Bewertung) und Diagramme: Fotos pro Jahr, Monat, Wochentag und Tageszeit, Kameras, Objektive, Dateitypen, Sterne, Farbmarken und die größten Ordner.
 
 ### Kalender
 
@@ -89,7 +100,7 @@ In der Seitenleiste zeigt der **Kalender** einen Monat. Tage, an denen Fotos auf
 * **Umschalt + Klick** auf einen zweiten Tag wählt den ganzen Zeitraum dazwischen.
 * **Klick auf den Monatsnamen** zeigt den ganzen Monat.
 * `‹` / `›` blättern monatsweise, `«` / `»` springen zum vorherigen bzw. nächsten Monat **mit** Fotos.
-* Wird in der Suche ein Datum eingegeben, springt der Kalender automatisch zu diesem Monat. Der Datumsfilter erscheint wie jeder Suchbegriff als Chip (`DATUM: 01.01.2026 ✖`) und lässt sich mit Kategorien, Tags, Kamera usw. kombinieren.
+* Wird in der Suche ein Datum eingegeben, springt der Kalender automatisch zu diesem Monat. Der Datumsfilter erscheint wie jeder Suchbegriff als Chip (`DATUM: 01.01.2026 ✖`) und lässt sich mit Kategorien, Kamera usw. kombinieren.
 
 Als Datum gilt das EXIF-Aufnahmedatum; fehlt es, das Änderungsdatum der Datei.
 
@@ -103,20 +114,21 @@ Als Datum gilt das EXIF-Aufnahmedatum; fehlt es, das Änderungsdatum der Datei.
 
 ### Suche
 
-Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. Links daneben lässt sich der Standardbereich festlegen (Alles, Name, Kamera, Objektiv, Kategorie, Tag, Pfad). Beim Tippen erscheinen Vorschläge aus vorhandenen Kameras, Objektiven, Kategorien und Tags (`↑`/`↓` und `Tab`/`Enter`).
+Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. Links daneben lässt sich der Standardbereich festlegen (Alles, Name, Kamera, Objektiv, Kategorie, Unterkategorie, Pfad, Datum, Sterne, Farbe). Beim Tippen erscheinen Vorschläge aus vorhandenen Kameras, Objektiven und Kategorien (`↑`/`↓` und `Tab`/`Enter`).
 
 | Eingabe | Findet |
 |---|---|
 | `kamera:sony` | Kameramodell enthält „sony“ |
 | `objektiv:"24-70"` | Objektiv (Anführungszeichen bei Leerzeichen) |
 | `kategorie:urlaub` | Fotos in passenden Kategorien |
-| `tag:natur` oder `#natur` | Fotos mit passendem Tag |
+| `kategorie:tiere` | Haupt- **oder** Unterkategorie (findet auch alle Katzen) |
+| `sub:katze` oder `#katze` | nur Unterkategorie |
 | `name:IMG_12` | Dateiname |
 | `pfad:2023` | Ordnerpfad |
 | `01.01.2026` oder `2026-01-01` | Aufnahmen von genau diesem Tag |
 | `03.2026` / `datum:2026` | ganzer Monat / ganzes Jahr |
 | `01.06.2025..15.06.2025` | Zeitraum (beide Tage eingeschlossen) |
-| `-tag:privat` | Ausschluss |
+| `-sub:privat` | Ausschluss |
 
 Mehrere Begriffe müssen alle zutreffen. Englische Präfixe (`camera:`, `lens:`, `category:`, `path:`) funktionieren ebenfalls. Groß- und Kleinschreibung spielt keine Rolle.
 
@@ -130,7 +142,7 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 |---|---|
 | `1`–`9` | Kategorie umschalten (Auswahl bzw. aktuelles Foto) |
 | `0` | Alle Kategorien entfernen |
-| `T` | Tag hinzufügen |
+| `T` | Unterkategorie zuordnen (`Katze` oder `Tiere/Katze`) |
 | `Strg + F` / `/` | Suchen |
 | `I` | Info-Bereich ein/aus |
 | Pfeiltasten, Bild ↑/↓, Pos1/Ende | Navigieren |
@@ -168,13 +180,14 @@ phototool thumbs                  # alle fehlenden Thumbnails vorab erzeugen
 phototool stats                   # Statistik
 phototool categories              # Kategorien auflisten
 phototool categories --add Urlaub # Kategorie anlegen
-phototool tags                    # Tags auflisten
+phototool categories --add "Tiere/Katze"         # Unterkategorie anlegen (Hauptkategorie bei Bedarf mit)
+phototool tags                    # Unterkategorien auflisten
 phototool search "kamera:sony #natur"            # Fotos suchen
-phototool tag Natur "pfad:Wanderungen"           # allen Treffern einen Tag geben
-phototool tag Natur "pfad:Stadt" --remove        # Tag wieder entfernen
+phototool tag Katze "pfad:Haustiere"            # allen Treffern eine Unterkategorie geben
+phototool tag Katze "pfad:Stadt" --remove        # wieder entfernen
 phototool export -c Urlaub -t E:\Sortiert          # Kategorie kopieren
 phototool export -c Urlaub -t E:\Sortiert --move   # Kategorie verschieben
-phototool export --tag Natur -t E:\Sortiert        # Tag exportieren
+phototool export --tag Katze -t E:\Sortiert        # Unterkategorie exportieren (→ Tiere\Katze\)
 phototool copy "#natur kamera:sony" --to E:\Auswahl   # Suchtreffer kopieren (--move, --by-year)
 phototool duplicates                              # Duplikate auflisten (--exact-only, --distance N)
 ```
@@ -227,13 +240,13 @@ src/
 │   ├── watch.rs   Ordner-Beobachtung (notify)
 │   ├── theme.rs   Dunkles/helles Design, Chips, Navigationszeilen, Toasts
 │   └── loader.rs  Thread-Pool für Thumbnails/Vorschauen mit „nur Sichtbares“-Warteschlange
-├── db.rs          SQLite-Index (WAL), Filter, Kategorien, Tags, Sterne, Farben, Statistik
+├── db.rs          SQLite-Index (WAL), Filter, Kategorien + Unterkategorien, Sterne, Farben, Statistik
 ├── duplicates.rs  Identische (xxh3) und ähnliche (dHash, Mehrfach-Index) Fotos
-├── search.rs      Such-Syntax (kamera:, objektiv:, kategorie:, tag:, name:, pfad:, -Ausschluss)
+├── search.rs      Such-Syntax (kamera:, objektiv:, kategorie:, sub:/#, name:, pfad:, -Ausschluss)
 ├── scanner.rs     Paralleler, inkrementeller Scan (jwalk + rayon)
 ├── exifinfo.rs    EXIF: Datum, Kamera, Objektiv, GPS, Ausrichtung, Detail-Eigenschaften, Vorschauen
 ├── thumbs.rs      Thumbnail-Erzeugung und -Cache
-├── export.rs      Kategorien und Tags als Ordnerstruktur exportieren
+├── export.rs      Kategorien und Unterkategorien als Ordnerstruktur exportieren
 ├── library.rs     Speicherorte
 └── util.rs        Dateitypen, Datums- und Zahlenformatierung
 assets/            App-Icon (ICO/PNG), erzeugt mit `cargo run --example make_icon`,

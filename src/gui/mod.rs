@@ -119,11 +119,11 @@ impl Preview {
         }
     }
 
-    /// Zoomt um actor um den Punkt nchor (relativ zur Bildflächen-Mitte).
+    /// Zoomt um `factor` um den Punkt `anchor` (relativ zur Bildflächen-Mitte).
     fn zoom_by(&mut self, factor: f32, anchor: egui::Vec2, max_zoom: f32) {
         let new = (self.zoom * factor).clamp(1.0, max_zoom.max(1.0));
         let f = new / self.zoom;
-        // Der Bildpunkt unter nchor bleibt an Ort und Stelle
+        // Der Bildpunkt unter `anchor` bleibt an Ort und Stelle
         self.pan = anchor - (anchor - self.pan) * f;
         self.zoom = new;
         if self.zoom <= 1.0001 {
@@ -199,7 +199,11 @@ enum Action {
     AskRemoveRoot(i64),
     Reveal(String),
     CreateCategory,
-    CreateTag,
+    /// Eingabefeld für eine neue Unterkategorie unter dieser Hauptkategorie öffnen
+    StartNewSub(i64),
+    CreateSub,
+    /// Unterkategorie einer anderen (oder keiner) Hauptkategorie zuordnen
+    SetSubParent(i64, Option<i64>),
     SetHotkey(i64, Option<u8>),
     AskExport(ExportSource, ExportMode),
     /// Ausgewählte Fotos in einen Ordner kopieren/verschieben
@@ -211,7 +215,6 @@ enum Action {
     ToggleCategory(i64),
     ClearCategories,
     AddTag(String),
-    RemoveTag(i64),
     /// Tag für die Auswahl umschalten (alle haben ihn → entfernen, sonst hinzufügen)
     ToggleTag(i64),
     FocusTagInput,
@@ -316,7 +319,11 @@ struct App {
 
     // Eingaben
     new_category: String,
-    new_tag: String,
+    /// Zugeklappte Hauptkategorien in der Seitenleiste
+    collapsed: HashSet<i64>,
+    /// Offenes Eingabefeld „neue Unterkategorie“: (Hauptkategorie, Text)
+    new_sub: Option<(i64, String)>,
+    focus_new_sub: bool,
     tag_input: String,
     focus_tag: bool,
     rename: Option<Rename>,
@@ -427,7 +434,9 @@ impl App {
             show_help: false,
             theme,
             new_category: String::new(),
-            new_tag: String::new(),
+            collapsed: HashSet::new(),
+            new_sub: None,
+            focus_new_sub: false,
             tag_input: String::new(),
             focus_tag: false,
             rename: None,
@@ -778,7 +787,7 @@ impl App {
             .sum()
     }
 
-    /// Ersetzt alle Datumsbegriffe der Suche durch alue (oder entfernt sie).
+    /// Ersetzt alle Datumsbegriffe der Suche durch `value` (oder entfernt sie).
     fn set_date_term(&mut self, value: Option<String>) {
         self.set_scope_term(SearchScope::Date, value);
     }
@@ -1010,17 +1019,57 @@ impl App {
             self.notify_err("Kein Foto ausgewählt");
             return;
         }
-        let r = self.db.get_or_create_tag(&name);
-        let Some(tag) = self.report(r) else { return };
+        // „Tiere/Katze“: Haupt- und Unterkategorie bei Bedarf anlegen
+        let tag = if let Some((parent, sub)) = name.split_once('/') {
+            let (parent, sub) = (parent.trim(), sub.trim());
+            let pid = match self.db.category_by_name(parent) {
+                Ok(Some(c)) => Some(c.id),
+                _ => {
+                    let r = self.db.create_category(parent);
+                    self.report(r)
+                }
+            };
+            let Some(pid) = pid else { return };
+            match self.db.tag_by_name(sub) {
+                Ok(Some(t)) if t.parent == Some(pid) => Some(t.id),
+                _ => {
+                    let r = self.db.create_subcategory(pid, sub);
+                    self.report(r)
+                }
+            }
+        } else {
+            let existed = matches!(self.db.tag_by_name(&name), Ok(Some(_)));
+            let r = self.db.get_or_create_tag(&name);
+            let id = self.report(r);
+            if !existed && id.is_some() {
+                self.notify(format!(
+                    "„{name}“ wurde ohne Hauptkategorie angelegt – Rechtsklick in der Seitenleiste → Hauptkategorie"
+                ));
+            }
+            id
+        };
+        let Some(tag) = tag else { return };
         let r = self.db.set_tag(&targets, tag, true);
         if self.report(r).is_some() {
             self.invalidate(&targets);
+            self.refresh_categories();
             self.refresh_tags();
-            let name = self.tag_name(tag);
+            let label = self.sub_label(tag);
             self.notify(format!(
-                "#{name} → {} Foto(s)",
+                "{label} → {} Foto(s)",
                 fmt_count(targets.len() as u64)
             ));
+        }
+    }
+
+    /// Anzeigename einer Unterkategorie mit Hauptkategorie, z. B. „Tiere › Katze“.
+    fn sub_label(&self, id: i64) -> String {
+        let Some(t) = self.tags.iter().find(|t| t.id == id) else {
+            return String::new();
+        };
+        match t.parent {
+            Some(p) => format!("{} › {}", self.category_name(p), t.name),
+            None => t.name.clone(),
         }
     }
 
@@ -1031,8 +1080,8 @@ impl App {
             self.invalidate(&targets);
             self.refresh_tags();
             self.status = format!(
-                "#{} von {} Foto(s) entfernt",
-                self.tag_name(tag),
+                "{} von {} Foto(s) entfernt",
+                self.sub_label(tag),
                 fmt_count(targets.len() as u64)
             );
         }
@@ -1060,7 +1109,7 @@ impl App {
         self.request_preview();
     }
 
-    /// Einzelansicht: Einpassen ↔ 100 % (bei kleinen Bildern 2×), um nchor herum.
+    /// Einzelansicht: Einpassen ↔ 100 % (bei kleinen Bildern 2×), um `anchor` herum.
     fn toggle_zoom(&mut self, anchor: Option<egui::Vec2>) {
         if let Some(p) = &mut self.preview {
             if p.zoom > 1.001 {
@@ -1605,6 +1654,28 @@ impl App {
                 if name.is_empty() {
                     return;
                 }
+                // „Tiere/Katze“ legt eine Unterkategorie an (Hauptkategorie bei Bedarf mit)
+                if let Some((parent, sub)) = name.split_once('/') {
+                    let (parent, sub) = (parent.trim().to_string(), sub.trim().to_string());
+                    let pid = match self.db.category_by_name(&parent) {
+                        Ok(Some(c)) => Some(c.id),
+                        _ => {
+                            let r = self.db.create_category(&parent);
+                            self.report(r)
+                        }
+                    };
+                    if let Some(pid) = pid {
+                        let r = self.db.create_subcategory(pid, &sub);
+                        if self.report(r).is_some() {
+                            self.new_category.clear();
+                            self.collapsed.remove(&pid);
+                            self.refresh_categories();
+                            self.refresh_tags();
+                            self.notify(format!("Unterkategorie „{parent} › {sub}“ angelegt"));
+                        }
+                    }
+                    return;
+                }
                 let r = self.db.create_category(&name);
                 if self.report(r).is_some() {
                     self.new_category.clear();
@@ -1612,28 +1683,36 @@ impl App {
                     self.notify(format!("Kategorie „{name}“ angelegt"));
                 }
             }
-            Action::CreateTag => {
-                let name = self
-                    .new_tag
-                    .trim()
-                    .trim_start_matches('#')
-                    .trim()
-                    .to_string();
+            Action::StartNewSub(pid) => {
+                self.collapsed.remove(&pid);
+                self.new_sub = Some((pid, String::new()));
+                self.focus_new_sub = true;
+            }
+            Action::CreateSub => {
+                let Some((pid, name)) = self.new_sub.take() else {
+                    return;
+                };
+                let name = name.trim().to_string();
                 if name.is_empty() {
                     return;
                 }
-                let exists = matches!(self.db.tag_by_name(&name), Ok(Some(_)));
-                if exists {
-                    self.notify_err(format!("Tag „#{name}“ existiert bereits"));
-                    return;
-                }
-                let r = self.db.get_or_create_tag(&name);
+                let r = self.db.create_subcategory(pid, &name);
                 if self.report(r).is_some() {
-                    self.new_tag.clear();
+                    self.refresh_categories();
                     self.refresh_tags();
-                    self.notify(format!(
-                        "Tag „#{name}“ angelegt – Rechtsklick darauf → Auswahl taggen"
-                    ));
+                    let parent = self.category_name(pid);
+                    self.notify(format!("Unterkategorie „{parent} › {name}“ angelegt"));
+                    // Direkt die nächste eingeben können
+                    self.new_sub = Some((pid, String::new()));
+                    self.focus_new_sub = true;
+                }
+            }
+            Action::SetSubParent(tag, parent) => {
+                let r = self.db.set_tag_parent(tag, parent);
+                if self.report(r).is_some() {
+                    self.meta.clear();
+                    self.refresh_categories();
+                    self.refresh_tags();
                 }
             }
             Action::SetHotkey(id, k) => {
@@ -1698,10 +1777,11 @@ impl App {
             }
             Action::AskDeleteTag(id) => {
                 if let Some(t) = self.tags.iter().find(|t| t.id == id) {
+                    let count = t.count;
                     self.confirm = Some(Confirm::DeleteTag {
                         id,
-                        name: t.name.clone(),
-                        count: t.count,
+                        name: self.sub_label(id),
+                        count,
                     });
                 }
             }
@@ -1721,7 +1801,6 @@ impl App {
             Action::ToggleCategory(id) => self.toggle_category(id),
             Action::ClearCategories => self.clear_categories(),
             Action::AddTag(name) => self.add_tag(&name),
-            Action::RemoveTag(id) => self.remove_tag(id),
             Action::ToggleTag(id) => {
                 let targets = self.targets();
                 self.ensure_meta(&targets);

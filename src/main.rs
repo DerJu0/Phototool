@@ -53,11 +53,11 @@ enum Cmd {
     Stats,
     /// Kategorien auflisten (oder mit --add anlegen)
     Categories {
-        /// Neue Kategorie anlegen
+        /// Neue Kategorie anlegen – mit Schrägstrich als Unterkategorie, z. B. "Tiere/Katze"
         #[arg(long)]
         add: Option<String>,
     },
-    /// Tags auflisten
+    /// Unterkategorien (früher „Tags“) auflisten
     Tags,
     /// Allen Suchtreffern einen Tag geben, z. B.: phototool tag Natur "pfad:wandern"
     Tag {
@@ -186,16 +186,39 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Categories { add } => {
-            let db = Db::open(&lib.db_path())?;
+            let mut db = Db::open(&lib.db_path())?;
             if let Some(name) = add {
-                db.create_category(&name)?;
+                match name.split_once('/') {
+                    // "Tiere/Katze": Hauptkategorie bei Bedarf anlegen, dann Unterkategorie
+                    Some((parent, sub)) => {
+                        let pid = match db.category_by_name(parent)? {
+                            Some(c) => c.id,
+                            None => db.create_category(parent)?,
+                        };
+                        db.create_subcategory(pid, sub)?;
+                    }
+                    None => {
+                        db.create_category(&name)?;
+                    }
+                }
             }
+            let subs = db.tags()?;
             for c in db.categories()? {
                 let key = c
                     .hotkey
                     .map(|k| format!("[{k}]"))
                     .unwrap_or_else(|| "   ".into());
                 println!("{key} {} ({})", c.name, fmt_count(c.count));
+                for t in subs.iter().filter(|t| t.parent == Some(c.id)) {
+                    println!("      └ {} ({})", t.name, fmt_count(t.count));
+                }
+            }
+            let loose: Vec<_> = subs.iter().filter(|t| t.parent.is_none()).collect();
+            if !loose.is_empty() {
+                println!("    Ohne Hauptkategorie:");
+                for t in loose {
+                    println!("      └ {} ({})", t.name, fmt_count(t.count));
+                }
             }
             Ok(())
         }
@@ -222,7 +245,7 @@ fn run() -> Result<()> {
                 db.prune_unused_tags()?;
             }
             println!(
-                "#{name} {} {} Fotos",
+                "Unterkategorie „{name}“ {} {} Fotos",
                 if remove {
                     "entfernt von"
                 } else {

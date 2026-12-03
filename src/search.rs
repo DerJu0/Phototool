@@ -48,7 +48,7 @@ impl SearchScope {
             SearchScope::Camera => "Kamera",
             SearchScope::Lens => "Objektiv",
             SearchScope::Category => "Kategorie",
-            SearchScope::Tag => "Tag",
+            SearchScope::Tag => "Unterkategorie",
             SearchScope::Path => "Pfad",
             SearchScope::Date => "Datum",
             SearchScope::Rating => "Sterne",
@@ -79,7 +79,7 @@ impl SearchScope {
             "kamera" | "camera" | "cam" | "modell" | "model" => SearchScope::Camera,
             "objektiv" | "lens" | "linse" => SearchScope::Lens,
             "kategorie" | "category" | "kat" | "cat" => SearchScope::Category,
-            "tag" | "tags" => SearchScope::Tag,
+            "tag" | "tags" | "unterkategorie" | "unterkat" | "sub" => SearchScope::Tag,
             "pfad" | "path" | "ordner" | "folder" => SearchScope::Path,
             "datum" | "date" | "am" | "zeitraum" => SearchScope::Date,
             "sterne" | "stern" | "stars" | "rating" | "bewertung" => SearchScope::Rating,
@@ -252,7 +252,7 @@ fn valid(y: i32, m: u32, d: u32) -> Option<Ymd> {
     ((1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)).then_some((y, m, d))
 }
 
-/// Ein einzelner Zeitpunkt: Tag, Monat oder (mit llow_year) Jahr.
+/// Ein einzelner Zeitpunkt: Tag, Monat oder (mit `allow_year`) Jahr.
 fn parse_point(s: &str, allow_year: bool) -> Option<DateRange> {
     let s = s.trim().trim_end_matches('.');
     let dot: Vec<&str> = s.split('.').collect();
@@ -290,8 +290,8 @@ fn parse_point(s: &str, allow_year: bool) -> Option<DateRange> {
     }
 }
 
-/// Datum oder Zeitraum:  1.01.2026,  3.2026, 2026-01-01, 2026 (nur mit
-/// llow_year),  1.06.2025..15.06.2025.
+/// Datum oder Zeitraum: `01.01.2026`, `03.2026`, `2026-01-01`, `2026` (nur mit
+/// `allow_year`), `01.06.2025..15.06.2025`.
 pub fn parse_date_range(s: &str, allow_year: bool) -> Option<DateRange> {
     let s = s.trim();
     if let Some((a, b)) = s.split_once("..").or_else(|| s.split_once('–')) {

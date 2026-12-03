@@ -148,54 +148,23 @@ impl App {
         }
         ui.separator();
 
+        let mut picked = Vec::new();
         ui.menu_button("🏷  Kategorien", |ui| {
-            if self.categories.is_empty() {
-                ui.label(RichText::new("Noch keine Kategorien angelegt").weak());
-            }
-            for c in &self.categories {
-                let have = metas
-                    .iter()
-                    .filter(|m| m.categories.contains(&c.id))
-                    .count();
-                let key = c.hotkey.map(|k| format!("   [{k}]")).unwrap_or_default();
-                let text = RichText::new(format!("{}  {}{key}", mark(have, n), c.name))
-                    .color(cat_color(c.id));
-                if ui.button(text).clicked() {
-                    self.deferred.push(Action::ToggleCategory(c.id));
-                    ui.close_menu();
-                }
-            }
+            self.category_tree(ui, &metas, n, true, &mut picked);
             if metas.iter().any(|m| !m.categories.is_empty()) {
                 ui.separator();
                 if ui.button("Alle Kategorien entfernen   [0]").clicked() {
-                    self.deferred.push(Action::ClearCategories);
+                    picked.push(Action::ClearCategories);
                     ui.close_menu();
                 }
             }
-        });
-        ui.menu_button("#  Tags", |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for t in &self.tags {
-                        let have = metas.iter().filter(|m| m.tags.contains(&t.id)).count();
-                        if ui
-                            .button(format!("{}  #{}", mark(have, n), t.name))
-                            .clicked()
-                        {
-                            self.deferred.push(Action::ToggleTag(t.id));
-                            ui.close_menu();
-                        }
-                    }
-                });
-            if !self.tags.is_empty() {
-                ui.separator();
-            }
-            if ui.button("➕  Neuer Tag …   [T]").clicked() {
-                self.deferred.push(Action::FocusTagInput);
+            ui.separator();
+            if ui.button("➕  Unterkategorie zuordnen …   [T]").clicked() {
+                picked.push(Action::FocusTagInput);
                 ui.close_menu();
             }
         });
+        self.deferred.append(&mut picked);
         ui.menu_button("☆  Bewertung", |ui| {
             for r in (0..=5u8).rev() {
                 let have = metas.iter().filter(|m| m.rating == r).count();
@@ -242,6 +211,68 @@ impl App {
                 ui.close_menu();
             }
         }
+    }
+
+    /// Kategorien als Baum im Menü: Hauptkategorie, darunter eingerückt ihre
+    /// Unterkategorien. `marks`: ☑/◩/☐ je nach Zuordnung der betroffenen Fotos.
+    fn category_tree(
+        &self,
+        ui: &mut egui::Ui,
+        metas: &[Photo],
+        n: usize,
+        marks: bool,
+        out: &mut Vec<Action>,
+    ) {
+        if self.categories.is_empty() && self.tags.is_empty() {
+            ui.label(RichText::new("Noch keine Kategorien angelegt").weak());
+            return;
+        }
+        let mk = |have: usize| if marks { mark(have, n) } else { "·" };
+        egui::ScrollArea::vertical()
+            .max_height(420.0)
+            .show(ui, |ui| {
+                for c in &self.categories {
+                    let have = metas
+                        .iter()
+                        .filter(|m| m.categories.contains(&c.id))
+                        .count();
+                    let key = c.hotkey.map(|k| format!("   [{k}]")).unwrap_or_default();
+                    let text = RichText::new(format!("{}  {}{key}", mk(have), c.name))
+                        .color(cat_color(c.id))
+                        .strong();
+                    if ui.button(text).clicked() {
+                        out.push(Action::ToggleCategory(c.id));
+                        ui.close_menu();
+                    }
+                    for t in self.tags.iter().filter(|t| t.parent == Some(c.id)) {
+                        let have = metas.iter().filter(|m| m.tags.contains(&t.id)).count();
+                        if ui
+                            .button(format!("      {}  {}", mk(have), t.name))
+                            .clicked()
+                        {
+                            out.push(Action::ToggleTag(t.id));
+                            ui.close_menu();
+                        }
+                    }
+                }
+                let loose: Vec<_> = self.tags.iter().filter(|t| t.parent.is_none()).collect();
+                if !loose.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new("OHNE HAUPTKATEGORIE")
+                            .monospace()
+                            .size(10.0)
+                            .weak(),
+                    );
+                    for t in loose {
+                        let have = metas.iter().filter(|m| m.tags.contains(&t.id)).count();
+                        if ui.button(format!("{}  {}", mk(have), t.name)).clicked() {
+                            out.push(Action::ToggleTag(t.id));
+                            ui.close_menu();
+                        }
+                    }
+                }
+            });
     }
 
     /// Leiste über dem Raster, sobald mehrere Fotos ausgewählt sind.
@@ -294,31 +325,13 @@ impl App {
                     }
                     ui.separator();
                     ui.menu_button("🏷 Kategorie", |ui| {
-                        for c in &self.categories {
-                            let key = c.hotkey.map(|k| format!("   [{k}]")).unwrap_or_default();
-                            if ui
-                                .button(
-                                    RichText::new(format!("●  {}{key}", c.name))
-                                        .color(cat_color(c.id)),
-                                )
-                                .clicked()
-                            {
-                                actions.push(Action::ToggleCategory(c.id));
-                                ui.close_menu();
-                            }
-                        }
-                        if self.categories.is_empty() {
-                            ui.label(RichText::new("Noch keine Kategorien").weak());
-                        }
-                    });
-                    ui.menu_button("# Tag", |ui| {
-                        ui.set_min_width(220.0);
+                        ui.set_min_width(240.0);
+                        // Schnell anlegen + zuordnen: „Tiere/Katze“ oder vorhandener Name
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.tag_input)
-                                .hint_text("Neuer oder vorhandener Tag")
-                                .desired_width(200.0),
+                                .hint_text("Unterkategorie, z. B. Tiere/Katze")
+                                .desired_width(220.0),
                         );
-                        resp.request_focus();
                         if resp.lost_focus()
                             && ui.input(|i| i.key_pressed(Key::Enter))
                             && !self.tag_input.trim().is_empty()
@@ -326,23 +339,8 @@ impl App {
                             actions.push(Action::AddTag(std::mem::take(&mut self.tag_input)));
                             ui.close_menu();
                         }
-                        let typed = self.tag_input.trim().to_lowercase();
-                        egui::ScrollArea::vertical()
-                            .max_height(260.0)
-                            .show(ui, |ui| {
-                                for t in self.tags.iter().filter(|t| {
-                                    typed.is_empty() || t.name.to_lowercase().contains(&typed)
-                                }) {
-                                    if ui
-                                        .button(format!("#{}  ({})", t.name, fmt_count(t.count)))
-                                        .clicked()
-                                    {
-                                        actions.push(Action::AddTag(t.name.clone()));
-                                        self.tag_input.clear();
-                                        ui.close_menu();
-                                    }
-                                }
-                            });
+                        ui.separator();
+                        self.category_tree(ui, &[], 0, false, actions);
                     });
                     if ui
                         .button("⇆ Vergleichen")

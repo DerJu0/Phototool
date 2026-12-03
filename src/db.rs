@@ -63,8 +63,10 @@ CREATE TABLE IF NOT EXISTS photo_categories (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_pc_category ON photo_categories(category_id, photo_id);
 CREATE TABLE IF NOT EXISTS tags (
-    id   INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+    id        INTEGER PRIMARY KEY,
+    name      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    -- Hauptkategorie (Tags sind Unterkategorien); NULL = ohne Hauptkategorie
+    parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL
 );
 CREATE TABLE IF NOT EXISTS photo_tags (
     photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
@@ -148,10 +150,13 @@ pub struct Category {
 }
 
 #[derive(Debug, Clone)]
+/// Unterkategorie (intern „Tag“). Gehört optional zu einer Hauptkategorie.
 pub struct Tag {
     pub id: i64,
     pub name: String,
     pub count: u64,
+    /// Hauptkategorie; `None` = ohne Hauptkategorie
+    pub parent: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -406,7 +411,8 @@ fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
         SearchScope::Camera => (format!("COALESCE(p.camera, ''){LIKE}"), 1),
         SearchScope::Lens => (format!("COALESCE(p.lens, ''){LIKE}"), 1),
         SearchScope::Path => (format!("p.path{LIKE}"), 1),
-        SearchScope::Category => (cat, 1),
+        // Haupt- und Unterkategorien
+        SearchScope::Category => (format!("({cat} OR {tag})"), 2),
         SearchScope::Tag => (tag, 1),
         SearchScope::Date | SearchScope::Rating | SearchScope::Label => unreachable!(),
         SearchScope::All => (
@@ -481,6 +487,17 @@ impl Db {
         }
         self.conn
             .execute_batch("CREATE INDEX IF NOT EXISTS idx_photos_size ON photos(size);")?;
+        // Tags → Unterkategorien: Spalte für die Hauptkategorie
+        let has_parent: bool = self.conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('tags') WHERE name = 'parent_id'",
+            [],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if !has_parent {
+            self.conn.execute_batch(
+                "ALTER TABLE tags ADD COLUMN parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;",
+            )?;
+        }
         if !cols.iter().any(|c| c == "meta_version") {
             self.conn.execute_batch(
                 "ALTER TABLE photos ADD COLUMN meta_version INTEGER NOT NULL DEFAULT 0;",
@@ -1196,7 +1213,10 @@ impl Db {
         Ok(())
     }
 
+    /// Löscht eine Hauptkategorie samt ihren Unterkategorien (die Fotos bleiben).
     pub fn delete_category(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM tags WHERE parent_id = ?1", [id])?;
         self.conn
             .execute("DELETE FROM categories WHERE id = ?1", [id])?;
         Ok(())
@@ -1279,12 +1299,44 @@ impl Db {
             photo_ids,
             add,
         )?;
+        if !add {
+            // Ohne Hauptkategorie auch keine ihrer Unterkategorien
+            Self::remove_subcategories(&tx, photo_ids, Some(category_id))?;
+        }
         tx.commit()?;
         Ok(add)
     }
 
+    /// Entfernt Unterkategorien von Fotos: die einer Hauptkategorie bzw. (None) alle mit Hauptkategorie.
+    fn remove_subcategories(
+        tx: &rusqlite::Transaction,
+        photo_ids: &[i64],
+        parent: Option<i64>,
+    ) -> Result<()> {
+        for chunk in photo_ids.chunks(CHUNK) {
+            let mut args: Vec<Value> = chunk.iter().map(|i| Value::Integer(*i)).collect();
+            let cond = match parent {
+                Some(p) => {
+                    args.push(Value::Integer(p));
+                    "parent_id = ?"
+                }
+                None => "parent_id IS NOT NULL",
+            };
+            tx.execute(
+                &format!(
+                    "DELETE FROM photo_tags WHERE photo_id IN ({}) AND tag_id IN (SELECT id FROM tags WHERE {cond})",
+                    placeholders(chunk.len())
+                ),
+                params_from_iter(args.iter()),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Entfernt alle Kategorien (und damit deren Unterkategorien) von den Fotos.
     pub fn clear_categories(&mut self, photo_ids: &[i64]) -> Result<()> {
         let tx = self.conn.transaction()?;
+        Self::remove_subcategories(&tx, photo_ids, None)?;
         for chunk in photo_ids.chunks(CHUNK) {
             tx.execute(
                 &format!(
@@ -1321,7 +1373,7 @@ impl Db {
     pub fn tags(&self) -> Result<Vec<Tag>> {
         let mut st = self.conn.prepare(
             "SELECT t.id, t.name,
-                    (SELECT COUNT(*) FROM photo_tags pt WHERE pt.tag_id = t.id)
+                    (SELECT COUNT(*) FROM photo_tags pt WHERE pt.tag_id = t.id), t.parent_id
              FROM tags t ORDER BY t.name COLLATE NOCASE",
         )?;
         let rows = st.query_map([], |r| {
@@ -1329,6 +1381,7 @@ impl Db {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 count: r.get::<_, i64>(2)? as u64,
+                parent: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1337,13 +1390,18 @@ impl Db {
     pub fn tag(&self, id: i64) -> Result<Option<Tag>> {
         Ok(self
             .conn
-            .query_row("SELECT id, name FROM tags WHERE id = ?1", [id], |r| {
-                Ok(Tag {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    count: 0,
-                })
-            })
+            .query_row(
+                "SELECT id, name, parent_id FROM tags WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(Tag {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        count: 0,
+                        parent: r.get(2)?,
+                    })
+                },
+            )
             .optional()?)
     }
 
@@ -1351,13 +1409,14 @@ impl Db {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, name FROM tags WHERE name = ?1 COLLATE NOCASE",
+                "SELECT id, name, parent_id FROM tags WHERE name = ?1 COLLATE NOCASE",
                 [name.trim()],
                 |r| {
                     Ok(Tag {
                         id: r.get(0)?,
                         name: r.get(1)?,
                         count: 0,
+                        parent: r.get(2)?,
                     })
                 },
             )
@@ -1398,10 +1457,67 @@ impl Db {
         Ok(())
     }
 
-    /// Weist einen Tag zu (`add = true`) oder entfernt ihn.
+    /// Weist eine Unterkategorie zu (`add = true`) oder entfernt sie.
+    /// Beim Zuweisen kommt die Hauptkategorie automatisch mit.
     pub fn set_tag(&mut self, photo_ids: &[i64], tag_id: i64, add: bool) -> Result<()> {
+        let parent: Option<i64> = self
+            .conn
+            .query_row("SELECT parent_id FROM tags WHERE id = ?1", [tag_id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
         let tx = self.conn.transaction()?;
         Self::set_links(&tx, "photo_tags", "tag_id", tag_id, photo_ids, add)?;
+        if let (true, Some(p)) = (add, parent) {
+            Self::set_links(&tx, "photo_categories", "category_id", p, photo_ids, true)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Legt eine Unterkategorie unter `parent` an. Gibt es den Namen schon ohne
+    /// Hauptkategorie, wird er dieser zugeordnet.
+    pub fn create_subcategory(&mut self, parent: i64, name: &str) -> Result<i64> {
+        let name = name.trim().trim_start_matches('#').trim();
+        if name.is_empty() {
+            bail!("Der Name darf nicht leer sein");
+        }
+        if let Some(t) = self.tag_by_name(name)? {
+            match t.parent {
+                None => {
+                    self.set_tag_parent(t.id, Some(parent))?;
+                    return Ok(t.id);
+                }
+                Some(p) if p == parent => bail!("Unterkategorie „{name}“ gibt es hier bereits"),
+                Some(p) => {
+                    let pn = self.category(p)?.map(|c| c.name).unwrap_or_default();
+                    bail!("„{name}“ ist bereits Unterkategorie von „{pn}“ – Namen müssen eindeutig sein")
+                }
+            }
+        }
+        self.conn.execute(
+            "INSERT INTO tags(name, parent_id) VALUES (?1, ?2)",
+            params![name, parent],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Ordnet eine Unterkategorie einer (anderen) Hauptkategorie zu. Fotos mit der
+    /// Unterkategorie erhalten die neue Hauptkategorie automatisch.
+    pub fn set_tag_parent(&mut self, tag_id: i64, parent: Option<i64>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE tags SET parent_id = ?1 WHERE id = ?2",
+            params![parent, tag_id],
+        )?;
+        if let Some(p) = parent {
+            tx.execute(
+                "INSERT OR IGNORE INTO photo_categories(photo_id, category_id)
+                 SELECT photo_id, ?1 FROM photo_tags WHERE tag_id = ?2",
+                params![p, tag_id],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1667,6 +1783,47 @@ mod tests {
         assert_eq!(s.label_counts[1], 1);
         assert_eq!(s.extensions[0].0, "jpg");
         assert_eq!(s.months[5] + s.months[6] + s.months[0], 3);
+    }
+
+    #[test]
+    fn subcategories() {
+        let (mut db, _) = setup();
+        let all = db.query_ids(&Filter::default()).unwrap();
+        let tiere = db.create_category("Tiere").unwrap();
+        let katze = db.create_subcategory(tiere, "Katze").unwrap();
+        let hund = db.create_subcategory(tiere, "Hund").unwrap();
+        assert!(db.create_subcategory(tiere, "katze").is_err());
+        assert_eq!(db.tag(katze).unwrap().unwrap().parent, Some(tiere));
+
+        // Unterkategorie zuweisen -> Hauptkategorie kommt mit
+        db.set_tag(&all[..2], katze, true).unwrap();
+        db.set_tag(&all[2..], hund, true).unwrap();
+        let in_tiere = db
+            .query_ids(&Filter {
+                category: CategoryFilter::Category(tiere),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(in_tiere.len(), 3);
+        assert_eq!(q(&db, "kategorie:katze"), 2);
+        assert_eq!(q(&db, "kategorie:tiere"), 3);
+
+        // Hauptkategorie entfernen -> Unterkategorien gehen mit
+        assert!(!db.toggle_category(&all, tiere).unwrap()); // alle haben sie -> entfernen
+        assert_eq!(q(&db, "tag:katze"), 0);
+        assert_eq!(q(&db, "tag:hund"), 0);
+
+        // Vorhandener Tag ohne Hauptkategorie wird beim Anlegen übernommen
+        let alt = db.get_or_create_tag("Vogel").unwrap();
+        db.set_tag(&all[..1], alt, true).unwrap();
+        assert_eq!(db.create_subcategory(tiere, "vogel").unwrap(), alt);
+        let p = db.get_photos(&all[..1]).unwrap().remove(0);
+        assert!(p.categories.contains(&tiere), "Hauptkategorie nachgetragen");
+
+        // Hauptkategorie löschen -> Unterkategorien weg, Fotos bleiben
+        db.delete_category(tiere).unwrap();
+        assert!(db.tags().unwrap().is_empty());
+        assert_eq!(db.query_ids(&Filter::default()).unwrap().len(), 3);
     }
 
     #[test]

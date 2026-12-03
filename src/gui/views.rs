@@ -19,7 +19,7 @@ const HOTKEY_HELP: [(&str, &str); 20] = [
     ("Mausrad  ·  + / −", "Einzelansicht: zoomen"),
     ("Z  ·  Doppelklick", "Einzelansicht: Einpassen ↔ 100 %"),
     ("Ziehen", "Einzelansicht: Ausschnitt verschieben"),
-    ("T", "Tag hinzufügen"),
+    ("T", "Unterkategorie zuordnen (z. B. Tiere/Katze)"),
     ("Strg + F  oder  /", "Suchen"),
     ("I", "Info-Bereich ein/aus"),
     ("Pfeiltasten", "Navigieren"),
@@ -539,7 +539,7 @@ impl App {
                 }
             }
             if let Some(t) = f.tag {
-                let name = format!("{}  ✖", self.tag_name(t));
+                let name = format!("{}  ✖", self.sub_label(t));
                 if theme::tag_chip(ui, &name, None, true).clicked() {
                     actions.push(Action::ToggleTagFilter(t));
                 }
@@ -739,7 +739,6 @@ impl App {
                     .show(ui, |ui| {
                         self.side_library(ui, actions);
                         self.side_categories(ui, actions);
-                        self.side_tags(ui, actions);
                         self.side_rating(ui, actions);
                         self.side_calendar(ui, actions);
                         self.side_roots(ui, actions);
@@ -808,9 +807,18 @@ impl App {
         }
     }
 
+    /// Kategorien als Baum: Hauptkategorien mit ihren Unterkategorien.
     fn side_categories(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         section(ui, "Kategorien");
         let cats = self.categories.clone();
+        let subs = self.tags.clone();
+        if cats.is_empty() {
+            ui.label(
+                RichText::new("Lege unten eine Kategorie an, z. B. „Tiere“ – darunter dann Unterkategorien wie „Katze“.")
+                    .weak()
+                    .size(12.5),
+            );
+        }
         for c in &cats {
             if let Some(Rename::Category(rid, text)) = &mut self.rename {
                 if *rid == c.id {
@@ -823,18 +831,65 @@ impl App {
                     continue;
                 }
             }
+            let children: Vec<&Tag> = subs.iter().filter(|t| t.parent == Some(c.id)).collect();
+            let expanded = !self.collapsed.contains(&c.id);
             let selected = self.filter.category == CategoryFilter::Category(c.id);
-            let resp = nav_item(
-                ui,
-                NavItem {
-                    dot: Some(cat_color(c.id)),
-                    label: &c.name,
-                    count: Some(c.count),
-                    kbd: c.hotkey,
-                    selected,
-                    ..Default::default()
-                },
-            );
+            let mut toggle_expand = false;
+            let resp = ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // Auf-/Zuklapp-Pfeil (nur mit Unterkategorien)
+                    let (r, chev) = ui.allocate_exact_size(vec2(16.0, 28.0), Sense::click());
+                    if !children.is_empty() {
+                        let col = if chev.hovered() {
+                            ui.visuals().strong_text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        // Gezeichnetes Dreieck (die Schrift hat kein ▾/▸)
+                        let c = r.center();
+                        let pts = if expanded {
+                            vec![
+                                c + vec2(-4.5, -2.5),
+                                c + vec2(4.5, -2.5),
+                                c + vec2(0.0, 3.5),
+                            ]
+                        } else {
+                            vec![
+                                c + vec2(-2.5, -4.5),
+                                c + vec2(3.5, 0.0),
+                                c + vec2(-2.5, 4.5),
+                            ]
+                        };
+                        ui.painter()
+                            .add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+                        if chev
+                            .on_hover_text(if expanded { "Zuklappen" } else { "Aufklappen" })
+                            .clicked()
+                        {
+                            toggle_expand = true;
+                        }
+                    }
+                    nav_item(
+                        ui,
+                        NavItem {
+                            dot: Some(cat_color(c.id)),
+                            label: &c.name,
+                            count: Some(c.count),
+                            kbd: c.hotkey,
+                            selected,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .inner;
+            if toggle_expand {
+                if expanded {
+                    self.collapsed.insert(c.id);
+                } else {
+                    self.collapsed.remove(&c.id);
+                }
+            }
             if resp.clicked() {
                 actions.push(Action::CategoryFilter(if selected {
                     CategoryFilter::All
@@ -849,6 +904,10 @@ impl App {
             .context_menu(|ui| {
                 if ui.button("✔ Auswahl zuweisen / entfernen").clicked() {
                     actions.push(Action::ToggleCategory(c.id));
+                    ui.close_menu();
+                }
+                if ui.button("➕ Unterkategorie anlegen …").clicked() {
+                    actions.push(Action::StartNewSub(c.id));
                     ui.close_menu();
                 }
                 ui.menu_button("⌨ Tastenkürzel", |ui| {
@@ -891,12 +950,80 @@ impl App {
                     ui.close_menu();
                 }
             });
+
+            if expanded {
+                let n = children.len();
+                for (i, t) in children.iter().enumerate() {
+                    self.side_sub_row(ui, actions, t, Some(c.id), i + 1 == n);
+                }
+            }
+            // Eingabe für eine neue Unterkategorie (über Rechtsklick oder den Link unten)
+            let adding = self.new_sub.as_ref().is_some_and(|(pid, _)| *pid == c.id);
+            if adding {
+                let mut close = false;
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    if let Some((_, text)) = &mut self.new_sub {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(text)
+                                .hint_text(format!("Unterkategorie von {}", c.name))
+                                .desired_width(ui.available_width()),
+                        );
+                        if self.focus_new_sub {
+                            self.focus_new_sub = false;
+                            resp.request_focus();
+                        }
+                        if resp.lost_focus() {
+                            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                actions.push(Action::CreateSub);
+                            } else {
+                                close = true;
+                            }
+                        }
+                    }
+                });
+                if close {
+                    self.new_sub = None;
+                }
+            } else if selected {
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    if ui
+                        .add(
+                            egui::Label::new(RichText::new("+ Unterkategorie").size(12.5).weak())
+                                .sense(Sense::click()),
+                        )
+                        .on_hover_text(format!("Neue Unterkategorie unter „{}“", c.name))
+                        .clicked()
+                    {
+                        actions.push(Action::StartNewSub(c.id));
+                    }
+                });
+            }
         }
-        ui.add_space(2.0);
+
+        // Ältere Tags ohne Hauptkategorie
+        let loose: Vec<&Tag> = subs.iter().filter(|t| t.parent.is_none()).collect();
+        if !loose.is_empty() {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("OHNE HAUPTKATEGORIE")
+                    .monospace()
+                    .size(10.0)
+                    .weak(),
+            )
+            .on_hover_text("Rechtsklick → Hauptkategorie, um sie einer Kategorie zuzuordnen");
+            let n = loose.len();
+            for (i, t) in loose.iter().enumerate() {
+                self.side_sub_row(ui, actions, t, None, i + 1 == n);
+            }
+        }
+
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.new_category)
-                    .hint_text("➕ Neue Kategorie")
+                    .hint_text("➕ Neue Kategorie  (Unter: „Tiere/Katze“)")
                     .desired_width(ui.available_width()),
             );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -905,83 +1032,108 @@ impl App {
         });
     }
 
-    /// Eingabefeld „Neuer Tag“ (wie bei den Kategorien).
-    fn side_new_tag(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        ui.add_space(4.0);
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut self.new_tag)
-                .hint_text("➕ Neuer Tag")
-                .desired_width(ui.available_width()),
-        );
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            actions.push(Action::CreateTag);
-        }
-    }
-
-    fn side_tags(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        section(ui, "Tags");
-        if let Some(Rename::Tag(_, text)) = &mut self.rename {
-            let resp = ui.add(
-                egui::TextEdit::singleline(text)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Neuer Name"),
-            );
-            resp.request_focus();
-            if resp.lost_focus() {
-                actions.push(Action::FinishRename);
+    /// Eine Unterkategorie in der Seitenleiste (eingerückt, mit Verbindungslinie).
+    fn side_sub_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut Vec<Action>,
+        t: &Tag,
+        parent: Option<i64>,
+        last: bool,
+    ) {
+        if let Some(Rename::Tag(rid, text)) = &mut self.rename {
+            if *rid == t.id {
+                ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    let resp =
+                        ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                    resp.request_focus();
+                    if resp.lost_focus() {
+                        actions.push(Action::FinishRename);
+                    }
+                });
+                return;
             }
         }
-        if self.tags.is_empty() {
-            ui.label(
-                RichText::new(
-                    "Noch keine Tags. Wähle Fotos aus und drücke T, um z. B. „Natur“ zu vergeben.",
+        let selected = self.filter.tag == Some(t.id);
+        let line_col = theme::line(ui.visuals());
+        let dot = parent.map(|p| cat_color(p).gamma_multiply(0.55));
+        let resp = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // Baumlinie: │ bzw. └ und kurzer Querstrich
+                let (r, _) = ui.allocate_exact_size(vec2(26.0, 28.0), Sense::hover());
+                let x = r.left() + 8.0;
+                let p = ui.painter();
+                let bottom = if last { r.center().y } else { r.bottom() };
+                p.line_segment(
+                    [pos2(x, r.top()), pos2(x, bottom)],
+                    Stroke::new(1.0_f32, line_col),
+                );
+                p.line_segment(
+                    [pos2(x, r.center().y), pos2(r.right() - 2.0, r.center().y)],
+                    Stroke::new(1.0_f32, line_col),
+                );
+                nav_item(
+                    ui,
+                    NavItem {
+                        dot,
+                        label: &t.name,
+                        count: Some(t.count),
+                        selected,
+                        ..Default::default()
+                    },
                 )
-                .weak()
-                .size(12.5),
-            );
-            self.side_new_tag(ui, actions);
-            return;
+            })
+            .inner;
+        if resp.clicked() {
+            actions.push(Action::ToggleTagFilter(t.id));
         }
-        let tags = self.tags.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-            for t in &tags {
-                let selected = self.filter.tag == Some(t.id);
-                let resp = theme::tag_chip(ui, &t.name, Some(&fmt_count(t.count)), selected);
-                if resp.clicked() {
-                    actions.push(Action::ToggleTagFilter(t.id));
+        let cats = self.categories.clone();
+        resp.on_hover_text("Klick: filtern · Rechtsklick für Optionen")
+            .context_menu(|ui| {
+                if ui.button("✔ Auswahl zuordnen / entfernen").clicked() {
+                    actions.push(Action::ToggleTag(t.id));
+                    ui.close_menu();
                 }
-                resp.context_menu(|ui| {
-                    if ui.button("➕ Auswahl taggen").clicked() {
-                        actions.push(Action::AddTag(t.name.clone()));
-                        ui.close_menu();
-                    }
-                    if ui.button("➖ Von Auswahl entfernen").clicked() {
-                        actions.push(Action::RemoveTag(t.id));
-                        ui.close_menu();
-                    }
-                    if ui.button("✏ Umbenennen").clicked() {
-                        actions.push(Action::StartRename(Rename::Tag(t.id, t.name.clone())));
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("📤 Exportieren (kopieren) …").clicked() {
-                        actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Copy));
-                        ui.close_menu();
-                    }
-                    if ui.button("📦 Exportieren (verschieben) …").clicked() {
-                        actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Move));
-                        ui.close_menu();
+                if ui.button("✏ Umbenennen").clicked() {
+                    actions.push(Action::StartRename(Rename::Tag(t.id, t.name.clone())));
+                    ui.close_menu();
+                }
+                ui.menu_button("↪ Hauptkategorie", |ui| {
+                    for c in &cats {
+                        if ui
+                            .selectable_label(t.parent == Some(c.id), &c.name)
+                            .clicked()
+                        {
+                            actions.push(Action::SetSubParent(t.id, Some(c.id)));
+                            ui.close_menu();
+                        }
                     }
                     ui.separator();
-                    if ui.button("🗑 Tag löschen").clicked() {
-                        actions.push(Action::AskDeleteTag(t.id));
+                    if ui
+                        .selectable_label(t.parent.is_none(), "Ohne Hauptkategorie")
+                        .clicked()
+                    {
+                        actions.push(Action::SetSubParent(t.id, None));
                         ui.close_menu();
                     }
                 });
-            }
-        });
-        self.side_new_tag(ui, actions);
+                ui.separator();
+                if ui.button("📤 Exportieren (kopieren) …").clicked() {
+                    actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Copy));
+                    ui.close_menu();
+                }
+                if ui.button("📦 Exportieren (verschieben) …").clicked() {
+                    actions.push(Action::AskExport(ExportSource::Tag(t.id), ExportMode::Move));
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("🗑 Unterkategorie löschen").clicked() {
+                    actions.push(Action::AskDeleteTag(t.id));
+                    ui.close_menu();
+                }
+            });
     }
 
     /// Filter nach Sternen und Farbmarke (setzt Suchbegriffe sterne:/farbe:).
@@ -1199,8 +1351,7 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("ℹ").size(36.0).weak());
                 ui.label(
-                    RichText::new("Wähle ein Foto aus, um Details, Kategorien und Tags zu sehen.")
-                        .weak(),
+                    RichText::new("Wähle ein Foto aus, um Details und Kategorien zu sehen.").weak(),
                 );
             });
             return;
@@ -1413,42 +1564,70 @@ impl App {
             actions.push(Action::ClearCategories);
         }
 
-        // ---- Tags
-        section(ui, "Tags");
-        let mut tag_counts: Vec<(i64, usize)> = Vec::new();
-        for m in &metas {
-            for t in &m.tags {
-                match tag_counts.iter_mut().find(|(id, _)| id == t) {
-                    Some(e) => e.1 += 1,
-                    None => tag_counts.push((*t, 1)),
-                }
+        // ---- Unterkategorien (gruppiert nach Hauptkategorie)
+        section(ui, "Unterkategorien");
+        let have_of = |id: i64| metas.iter().filter(|m| m.tags.contains(&id)).count();
+        let groups: Vec<(Option<i64>, String)> = self
+            .categories
+            .iter()
+            .map(|c| (Some(c.id), c.name.clone()))
+            .chain(std::iter::once((None, "Ohne Hauptkategorie".to_string())))
+            .collect();
+        let mut any = false;
+        for (pid, pname) in &groups {
+            let subs: Vec<&Tag> = self.tags.iter().filter(|t| t.parent == *pid).collect();
+            if subs.is_empty() {
+                continue;
             }
-        }
-        tag_counts.sort_by_key(|(id, _)| self.tag_name(*id).to_lowercase());
-        if !tag_counts.is_empty() {
+            any = true;
+            let col = pid.map(cat_color).unwrap_or(v.weak_text_color());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                ui.painter().rect_filled(r, 0.0, col);
+                ui.label(
+                    RichText::new(pname.to_uppercase())
+                        .monospace()
+                        .size(10.0)
+                        .weak(),
+                );
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                for (id, have) in &tag_counts {
-                    let name = self.tag_name(*id);
-                    let suffix = if *have == n {
-                        "✖".to_string()
+                for t in subs {
+                    let have = have_of(t.id);
+                    let (fill, fg, label) = if inspect && have == n && n > 0 {
+                        (col, theme::on_color(col), format!("■ {}", t.name))
+                    } else if have > 0 {
+                        (col.gamma_multiply(0.3), v.strong_text_color(), format!("◩ {}  {have}/{n}", t.name))
                     } else {
-                        format!("{have}/{n} ✖")
+                        (Color32::TRANSPARENT, v.text_color(), format!("□ {}", t.name))
                     };
-                    if theme::tag_chip(ui, &name, Some(&suffix), *have == n)
-                        .on_hover_text("Tag von der Auswahl entfernen")
+                    if chip(ui, label, fill, fg, Stroke::new(1.0_f32, col))
+                        .on_hover_text(if pid.is_some() {
+                            "Klicken zum Zuordnen/Entfernen (die Hauptkategorie kommt automatisch mit)"
+                        } else {
+                            "Klicken zum Zuordnen/Entfernen"
+                        })
                         .clicked()
                     {
-                        actions.push(Action::RemoveTag(*id));
+                        actions.push(Action::ToggleTag(t.id));
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(2.0);
         }
+        if !any {
+            ui.label(
+                RichText::new("Noch keine Unterkategorien. Rechtsklick auf eine Kategorie → „Unterkategorie anlegen“ oder hier „Tiere/Katze“ eingeben.")
+                    .weak()
+                    .size(12.5),
+            );
+        }
+        // Schnelleingabe (Taste T): vorhandene Unterkategorie zuordnen oder „Haupt/Unter“ anlegen
         let resp = ui.add(
             egui::TextEdit::singleline(&mut self.tag_input)
                 .id(egui::Id::new("tag_input"))
-                .hint_text("➕ Tag hinzufügen … (Taste T)")
+                .hint_text("➕ Unterkategorie zuordnen … (T)  z. B. Tiere/Katze")
                 .desired_width(f32::INFINITY),
         );
         if self.focus_tag {
@@ -1460,54 +1639,49 @@ impl App {
             && !self.tag_input.trim().is_empty()
         {
             actions.push(Action::AddTag(std::mem::take(&mut self.tag_input)));
-            self.focus_tag = true; // direkt weitere Tags eingeben
+            self.focus_tag = true; // direkt die nächste eingeben
         }
-        // Vorschläge: passende bzw. häufige Tags
+        // Vorschläge beim Tippen
         let typed = self.tag_input.trim().trim_start_matches('#').to_lowercase();
-        let mut sugg: Vec<&Tag> = self
-            .tags
-            .iter()
-            .filter(|t| {
-                !tag_counts
-                    .iter()
-                    .any(|(id, have)| *id == t.id && *have == n)
-            })
-            .filter(|t| typed.is_empty() || t.name.to_lowercase().contains(&typed))
-            .collect();
-        sugg.sort_by_key(|t| std::cmp::Reverse(t.count));
-        sugg.truncate(10);
-        if !sugg.is_empty() {
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(if typed.is_empty() {
-                    "HÄUFIG VERWENDET //"
-                } else {
-                    "VORSCHLÄGE //"
+        if !typed.is_empty() {
+            let mut sugg: Vec<&Tag> = self
+                .tags
+                .iter()
+                .filter(|t| {
+                    t.name
+                        .to_lowercase()
+                        .contains(typed.rsplit('/').next().unwrap_or(""))
                 })
-                .monospace()
-                .size(10.0)
-                .weak(),
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                for t in sugg {
-                    if chip(
-                        ui,
-                        format!("+ {}", t.name),
-                        Color32::TRANSPARENT,
-                        v.text_color(),
-                        Stroke::new(1.0_f32, theme::line(&v)),
-                    )
-                    .clicked()
-                    {
-                        actions.push(Action::AddTag(t.name.clone()));
-                        self.tag_input.clear();
+                .collect();
+            sugg.sort_by_key(|t| std::cmp::Reverse(t.count));
+            sugg.truncate(8);
+            // Eigene Kopien, damit `self` im Schleifenrumpf veränderbar bleibt
+            let sugg: Vec<(String, String)> = sugg
+                .iter()
+                .map(|t| (self.sub_label(t.id), t.name.clone()))
+                .collect();
+            if !sugg.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                    for (label, name) in &sugg {
+                        if chip(
+                            ui,
+                            format!("+ {label}"),
+                            Color32::TRANSPARENT,
+                            v.text_color(),
+                            Stroke::new(1.0_f32, theme::line(&v)),
+                        )
+                        .clicked()
+                        {
+                            actions.push(Action::AddTag(name.clone()));
+                            self.tag_input.clear();
+                        }
                     }
-                }
-            });
+                });
+            }
         }
         if !inspect {
-            ui.label(RichText::new("Sehr große Auswahl: Tags werden nicht einzeln aufgelistet, Hinzufügen funktioniert aber.").weak().size(12.0));
+            ui.label(RichText::new("Sehr große Auswahl: Zuordnungen werden nicht einzeln angezeigt, Zuordnen funktioniert aber.").weak().size(12.0));
         }
     }
 
@@ -2198,7 +2372,7 @@ impl App {
                             ))
                             .strong(),
                         );
-                        ui.label("Die Dateien landen im Papierkorb von Windows und lassen sich dort wiederherstellen. Kategorien, Tags und Bewertungen dieser Fotos werden aus der Bibliothek entfernt.");
+                        ui.label("Die Dateien landen im Papierkorb von Windows und lassen sich dort wiederherstellen. Kategorien, Unterkategorien und Bewertungen dieser Fotos werden aus der Bibliothek entfernt.");
                         ui.colored_label(
                             ui.visuals().warn_fg_color,
                             "Auf Netzlaufwerken gibt es oft keinen Papierkorb – solche Dateien werden nicht gelöscht, sondern übersprungen.",
@@ -2206,15 +2380,22 @@ impl App {
                     }
                     Confirm::RemoveRoot { path, .. } => {
                         ui.label(RichText::new(format!("Ordner „{path}“ aus der Bibliothek entfernen?")).strong());
-                        ui.label("Die Dateien bleiben unangetastet, aber Kategorien und Tags dieser Fotos gehen verloren.");
+                        ui.label("Die Dateien bleiben unangetastet, aber die Kategorie-Zuordnungen dieser Fotos gehen verloren.");
                     }
-                    Confirm::DeleteCategory { name, count, .. } => {
+                    Confirm::DeleteCategory { id, name, count } => {
+                        let subs: Vec<String> = self.tags.iter().filter(|t| t.parent == Some(*id)).map(|t| t.name.clone()).collect();
                         ui.label(RichText::new(format!("Kategorie „{name}“ löschen?")).strong());
                         ui.label(format!("{} Zuordnungen werden entfernt. Die Dateien bleiben erhalten.", fmt_count(*count)));
+                        if !subs.is_empty() {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                format!("Auch die {} Unterkategorien werden gelöscht: {}", subs.len(), subs.join(", ")),
+                            );
+                        }
                     }
                     Confirm::DeleteTag { name, count, .. } => {
-                        ui.label(RichText::new(format!("Tag „#{name}“ löschen?")).strong());
-                        ui.label(format!("Der Tag wird von {} Fotos entfernt. Die Dateien bleiben erhalten.", fmt_count(*count)));
+                        ui.label(RichText::new(format!("Unterkategorie „{name}“ löschen?")).strong());
+                        ui.label(format!("Sie wird von {} Fotos entfernt; die Hauptkategorie bleibt erhalten. Die Dateien bleiben unangetastet.", fmt_count(*count)));
                     }
                     Confirm::Export { source, name, count, dest, mode, by_year } => {
                         let verb = if *mode == ExportMode::Move { "verschieben" } else { "kopieren" };
@@ -2277,7 +2458,8 @@ impl App {
                         ("kamera:sony", "Kameramodell enthält „sony“"),
                         ("objektiv:\"24-70\"", "Objektiv (Anführungszeichen bei Leerzeichen)"),
                         ("kategorie:urlaub", "Kategorie"),
-                        ("tag:natur  oder  #natur", "Tag"),
+                        ("kategorie:tiere", "Haupt- oder Unterkategorie"),
+                        ("sub:katze  oder  #katze", "Nur Unterkategorie"),
                         ("name:IMG_12", "Dateiname"),
                         ("pfad:2023", "Ordnerpfad"),
                         ("01.01.2026  oder  2026-01-01", "Genauer Tag"),

@@ -267,7 +267,7 @@ impl App {
                                             Some(fmt_count(s.categorized)),
                                         ),
                                         (
-                                            "Getaggt",
+                                            "Mit Unterkat.",
                                             pct(s.tagged, s.photos),
                                             Some(fmt_count(s.tagged)),
                                         ),
