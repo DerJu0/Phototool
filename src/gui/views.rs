@@ -190,6 +190,14 @@ impl App {
                                 self.save_setting("watch", if watch { "1" } else { "0" });
                             }
                             ui.separator();
+                            if ui
+                                .button("💾 Daten & Speicherort …")
+                                .on_hover_text("Datenbank exportieren/importieren, Speicherort ändern")
+                                .clicked()
+                            {
+                                actions.push(Action::OpenDataWindow);
+                                ui.close_menu();
+                            }
                             if ui.button("📊 Statistiken …").clicked() {
                                 actions.push(Action::OpenStats);
                                 ui.close_menu();

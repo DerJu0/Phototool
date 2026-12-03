@@ -204,6 +204,11 @@ phototool places --add "Nürburgring" --coords "50.3356, 6.9475"   # Ort anlegen
 phototool locate "Nürburgring" "pfad:Rennen"     # Treffern einen Ort geben
 phototool locate "48.137, 11.575" "name:IMG_12"  # … oder direkt Koordinaten
 phototool locate x "pfad:Rennen" --clear         # manuellen Ort entfernen
+phototool export-db D:\Sicherung\fotos.sqlite    # Datenbank sichern
+phototool import-db D:\Sicherung\fotos.sqlite    # Sicherung einspielen (Phototool vorher schließen)
+phototool location                               # aktuellen Speicherort anzeigen
+phototool location E:\Phototool                  # Bibliothek dorthin kopieren und künftig dort nutzen
+phototool location --reset                       # zurück zum Standardordner
 phototool search "kamera:sony #natur"            # Fotos suchen
 phototool tag Katze "pfad:Haustiere"            # allen Treffern eine Unterkategorie geben
 phototool tag Katze "pfad:Stadt" --remove        # wieder entfernen
@@ -216,11 +221,24 @@ phototool duplicates                              # Duplikate auflisten (--exact
 
 Mit `--library <ORDNER>` oder der Umgebungsvariable `PHOTOTOOL_LIBRARY` liegen Datenbank und Cache an einem anderen Ort.
 
+## Daten sichern und Speicherort
+
+Unter **⚙ → „💾 Daten & Speicherort …“**:
+
+* **Speicherort:** zeigt, wo Datenbank und Vorschaubilder liegen (Standard: `%LOCALAPPDATA%\Phototool\data`) und wie groß sie sind. Mit **„Ändern …“** einen neuen Ordner wählen, z. B. eine schnelle SSD oder ein Datenlaufwerk:
+  * **Bibliothek dorthin kopieren** (empfohlen) – Datenbank, Vorschaubilder und Kartenkacheln werden kopiert, mit Fortschrittsanzeige und abbrechbar.
+  * **Vorhandene Bibliothek verwenden** – wenn im Ordner schon eine liegt (z. B. auf einem zweiten Rechner oder externen Laufwerk).
+  * **Leer neu beginnen**.
+
+  Danach startet Phototool neu. Der alte Ordner bleibt unverändert und kann von Hand gelöscht werden. „Standard wiederherstellen“ kehrt zum Standardordner zurück. Der gewählte Ort wird in `%LOCALAPPDATA%\Phototool\data\location.txt` gespeichert; `--library` bzw. `PHOTOTOOL_LIBRARY` haben Vorrang.
+* **Datenbank exportieren:** speichert eine vollständige Sicherung als `.sqlite`-Datei – mit Ordnern, Kategorien, Unterkategorien, Orten, Sternen und Farben (ohne Vorschaubilder, die entstehen bei Bedarf neu). Funktioniert auch, während Phototool arbeitet.
+* **Datenbank importieren:** spielt eine exportierte Datei ein. Vorher wird angezeigt, was sie enthält; die aktuelle Datenbank wird automatisch unter `backups\` im Bibliotheksordner gesichert. Phototool startet dafür neu. Fremde oder beschädigte Dateien werden abgelehnt.
+
 ## Hinweise für 3 TB+
 
 | Thema | Empfehlung |
 |---|---|
-| **Speicherort der Bibliothek** | Datenbank und Thumbnail-Cache auf eine **SSD** legen (`--library`). Der Cache braucht etwa 10–20 kB pro Foto, bei 500.000 Fotos also rund 5–10 GB. Die schärfere 768-px-Stufe für große Kacheln (~70 kB) entsteht nur für Fotos, die tatsächlich groß angesehen werden. |
+| **Speicherort der Bibliothek** | Datenbank und Thumbnail-Cache auf eine **SSD** legen (⚙ → „Daten & Speicherort“ oder `--library`). Der Cache braucht etwa 10–20 kB pro Foto, bei 500.000 Fotos also rund 5–10 GB. Die schärfere 768-px-Stufe für große Kacheln (~70 kB) entsteht nur für Fotos, die tatsächlich groß angesehen werden. |
 | **Erster Scan** | Lässt sich jederzeit abbrechen und fortsetzen, weil der Fortschritt blockweise gespeichert wird. |
 | **Thumbnails vorab** | `phototool thumbs` über Nacht laufen lassen. Danach ist das Scrollen auch bei langsamen NAS- oder USB-Laufwerken flüssig. |
 | **HDD / NAS** | Bei einer einzelnen HDD bringen weniger Threads (`--threads 2–4`) oft mehr, weil sich die Lesezugriffe dann weniger gegenseitig behindern. |

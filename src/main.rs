@@ -69,6 +69,18 @@ enum Cmd {
         #[arg(long)]
         remove: bool,
     },
+    /// Datenbank als Sicherung exportieren, z. B.: phototool export-db D:\Sicherung\fotos.sqlite
+    ExportDb { file: PathBuf },
+    /// Exportierte Datenbank einspielen (ersetzt die aktuelle; vorher Phototool schließen)
+    ImportDb { file: PathBuf },
+    /// Speicherort der Bibliothek anzeigen oder ändern (wirkt ab dem nächsten Start)
+    Location {
+        /// Neuer Ordner (leer = nur anzeigen). Die Daten werden dorthin kopiert.
+        dir: Option<PathBuf>,
+        /// Zurück zum Standardordner
+        #[arg(long)]
+        reset: bool,
+    },
     /// Gespeicherte Orte auflisten (oder mit --add anlegen)
     Places {
         /// Neuen Ort anlegen, z. B. --add "Nürburgring" --coords "50.3356, 6.9475"
@@ -234,6 +246,72 @@ fn run() -> Result<()> {
                 for t in loose {
                     println!("      └ {} ({})", t.name, fmt_count(t.count));
                 }
+            }
+            Ok(())
+        }
+        Cmd::ExportDb { file } => {
+            Db::open(&lib.db_path())?.backup_to(&file)?;
+            println!("Datenbank exportiert nach {}", file.display());
+            Ok(())
+        }
+        Cmd::ImportDb { file } => {
+            let info = Db::check_file(&file)?;
+            let backup = lib.backups_dir().join(format!(
+                "library-{}.sqlite",
+                phototool::util::format_unix(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_secs() as i64
+                )
+                .replace([' ', ':'], "-")
+            ));
+            Db::open(&lib.db_path())?.backup_to(&backup)?;
+            lib.schedule_import(&file)?;
+            lib.apply_pending_import()?;
+            println!(
+                "Importiert: {} Fotos, {} Kategorien, {} Orte. Bisherige Datenbank gesichert: {}",
+                fmt_count(info.photos),
+                fmt_count(info.categories),
+                fmt_count(info.places),
+                backup.display()
+            );
+            Ok(())
+        }
+        Cmd::Location { dir, reset } => {
+            use phototool::library::{self, LibSource};
+            if reset {
+                library::set_configured_dir(None)?;
+                println!(
+                    "Ab dem nächsten Start: Standardordner {}",
+                    library::default_dir()?.display()
+                );
+            } else if let Some(d) = dir {
+                if lib.source == LibSource::CommandLine {
+                    bail!("Der Speicherort ist per --library/PHOTOTOOL_LIBRARY festgelegt");
+                }
+                if library::has_library(&d) {
+                    println!("Vorhandene Bibliothek in {} wird verwendet.", d.display());
+                } else {
+                    let p = library::MoveProgress::default();
+                    library::copy_library(&lib, &d, &p)?;
+                    println!(
+                        "Kopiert: Datenbank + {} Dateien ({}). Der alte Ordner {} bleibt erhalten.",
+                        fmt_count(p.files.load(std::sync::atomic::Ordering::Relaxed)),
+                        phototool::util::human_bytes(
+                            p.bytes.load(std::sync::atomic::Ordering::Relaxed)
+                        ),
+                        lib.dir.display()
+                    );
+                }
+                library::set_configured_dir(Some(&d))?;
+                println!("Neuer Speicherort: {}", d.display());
+            } else {
+                let how = match lib.source {
+                    LibSource::CommandLine => "per --library",
+                    LibSource::Configured => "selbst gewählt",
+                    LibSource::Default => "Standard",
+                };
+                println!("{} ({how})", lib.dir.display());
             }
             Ok(())
         }

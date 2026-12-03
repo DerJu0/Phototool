@@ -11,6 +11,7 @@
 
 mod calendar;
 mod compare;
+mod data;
 mod dups;
 mod loader;
 mod map;
@@ -254,6 +255,8 @@ enum Action {
     ShowPlace(i64),
     /// Nur einen Hinweis anzeigen
     Hint(String),
+    /// Fenster „Daten & Speicherort“
+    OpenDataWindow,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -363,6 +366,7 @@ struct App {
     bg_job: Option<(String, BgHandle)>,
     confirm: Option<Confirm>,
     place_dialog: Option<places::PlaceDialog>,
+    data_win: Option<data::DataWindow>,
     toasts: Vec<Toast>,
     /// Hinweis-Einblendungen: 0 = alle, 1 = nur Fehler, 2 = aus
     toast_mode: u8,
@@ -491,6 +495,7 @@ impl App {
             bg_job: None,
             confirm: None,
             place_dialog: None,
+            data_win: None,
             places: Vec::new(),
             shape_counts: [0; 3],
             toasts: Vec::new(),
@@ -1972,6 +1977,11 @@ impl App {
                 }
             }
             Action::Hint(text) => self.notify(text),
+            Action::OpenDataWindow => {
+                if self.data_win.is_none() {
+                    self.data_win = Some(data::DataWindow::new(&self.lib));
+                }
+            }
             Action::SetScopeTerm(s, v) => self.set_scope_term(s, v),
             Action::SetRating(r) => {
                 let targets = self.targets();
@@ -2315,6 +2325,7 @@ impl eframe::App for App {
         }
         self.dialogs(ctx);
         self.place_dialog(ctx);
+        self.data_window(ctx);
         self.props_window(ctx);
         self.stats_window(ctx);
         self.help_window(ctx);

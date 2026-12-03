@@ -241,6 +241,16 @@ fn shape_sql(s: Shape) -> String {
     }
 }
 
+/// Inhalt einer Datenbank-Datei (vor dem Import angezeigt).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ImportInfo {
+    pub photos: u64,
+    pub categories: u64,
+    pub subcategories: u64,
+    pub places: u64,
+    pub roots: u64,
+}
+
 /// Gespeicherter Ort, z. B. „Nürburgring“.
 #[derive(Debug, Clone)]
 pub struct Place {
@@ -687,6 +697,69 @@ impl Db {
             self.set_setting("migr_dims", "1")?;
         }
         Ok(())
+    }
+
+    // ------------------------------------------------------- Sicherung / Import
+
+    /// Schreibt eine vollständige, konsistente Kopie der Datenbank nach `dest`
+    /// (auch während andere lesen/schreiben). Eine vorhandene Datei wird ersetzt.
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let tmp = dest.with_extension(format!("tmp{}", std::process::id()));
+        if tmp.exists() {
+            std::fs::remove_file(&tmp)?;
+        }
+        self.conn
+            .execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
+            .with_context(|| format!("Sicherung nach {} fehlgeschlagen", dest.display()))?;
+        if dest.exists() {
+            std::fs::remove_file(dest)
+                .with_context(|| format!("Kann {} nicht überschreiben", dest.display()))?;
+        }
+        std::fs::rename(&tmp, dest)?;
+        Ok(())
+    }
+
+    /// Prüft, ob `path` eine Phototool-Datenbank ist, und liefert ihren Inhalt
+    /// (Fotos, Kategorien, Orte) – ohne sie zu verändern.
+    pub fn check_file(path: &Path) -> Result<ImportInfo> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("Kann {} nicht öffnen", path.display()))?;
+        let has = |t: &str| -> Result<bool> {
+            Ok(conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [t],
+                    |r| r.get::<_, i64>(0),
+                )
+                .context("Keine gültige Datenbank-Datei")?
+                > 0)
+        };
+        if !has("photos")? || !has("categories")? || !has("roots")? {
+            bail!("{} ist keine Phototool-Datenbank", path.display());
+        }
+        let count = |t: &str| -> Result<u64> {
+            if !has(t)? {
+                return Ok(0);
+            }
+            Ok(
+                conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| {
+                    r.get::<_, i64>(0)
+                })? as u64,
+            )
+        };
+        Ok(ImportInfo {
+            photos: count("photos")?,
+            categories: count("categories")?,
+            subcategories: count("tags")?,
+            places: count("places")?,
+            roots: count("roots")?,
+        })
     }
 
     // ------------------------------------------------------------ Einstellungen
