@@ -146,11 +146,16 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 | `Strg + 0–5` | Sterne |
 | `Alt + 0–5` | Farbmarke |
 | `C` | Auswahl vergleichen (2–4 Fotos) |
+| Mausrad, `+` / `−` | Einzelansicht: zoomen (zur Mausposition hin) |
+| `Z` / Doppelklick | Einzelansicht: Einpassen ↔ 100 % |
+| Ziehen | Einzelansicht: gezoomten Ausschnitt verschieben |
 | `Strg + Umschalt + C` | Auswahl in Ordner kopieren |
 | Rechtsklick | Infos und Aktionen zum Foto bzw. zur Auswahl |
 | F1 | Tastenkürzel und Such-Syntax |
 
-In der Einzelansicht blättern auch Klicks ins linke oder rechte Bilddrittel.
+In der Einzelansicht blättern auch Klicks an den linken oder rechten Rand (je ein Fünftel der Bildbreite).
+
+**Zoomen in der Einzelansicht:** Mausrad (oder Touchpad-Geste) zoomt zur Mausposition hin, `+`/`−` schrittweise, `Z` oder Doppelklick wechselt zwischen „Einpassen“ und 100 % (Originalpixel). Gezoomt wird der Ausschnitt durch Ziehen verschoben; unten rechts zeigt eine Mini-Übersicht, welcher Teil gerade sichtbar ist. Oben rechts stehen Zoomstufe und die Knöpfe `−`, `+`, `EINPASSEN`, `1:1`. Sobald das Bild größer als die Vorschau dargestellt wird, lädt Phototool es automatisch in voller Auflösung nach (bis zur maximalen Texturgröße der Grafikkarte, höchstens 8192 px). `Esc` setzt erst den Zoom zurück und schließt beim zweiten Druck die Einzelansicht.
 
 ### Kommandozeile
 

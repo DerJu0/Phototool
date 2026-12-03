@@ -10,12 +10,15 @@ use eframe::egui::{
 use phototool::search;
 use phototool::util::{human_bytes, sanitize_filename};
 
-const HOTKEY_HELP: [(&str, &str); 17] = [
+const HOTKEY_HELP: [(&str, &str); 20] = [
     ("1 – 9", "Kategorie umschalten"),
     ("0", "Alle Kategorien entfernen"),
     ("Strg + 0 – 5", "Sterne vergeben"),
     ("Alt + 0 – 5", "Farbmarke (Rot, Gelb, Grün, Blau, Violett)"),
     ("C", "Auswahl vergleichen (2–4 Fotos)"),
+    ("Mausrad  ·  + / −", "Einzelansicht: zoomen"),
+    ("Z  ·  Doppelklick", "Einzelansicht: Einpassen ↔ 100 %"),
+    ("Ziehen", "Einzelansicht: Ausschnitt verschieben"),
     ("T", "Tag hinzufügen"),
     ("Strg + F  oder  /", "Suchen"),
     ("I", "Info-Bereich ein/aus"),
@@ -1906,79 +1909,248 @@ impl App {
         ui.add_space(6.0);
 
         let avail = ui.available_rect_before_wrap();
-        let resp = ui.allocate_rect(avail, Sense::click());
-        let p = self.preview.as_ref().expect("Vorschau offen");
-        let tex = p
-            .tex
-            .as_ref()
-            .filter(|(tid, _)| *tid == id)
-            .map(|(_, t)| t)
-            .or_else(|| self.textures.get(&id).map(|(t, _)| t));
-        if let Some(tex) = tex {
-            let ts = tex.size_vec2();
-            let scale = (avail.width() / ts.x).min(avail.height() / ts.y);
-            let r = Rect::from_center_size(avail.center(), ts * scale);
-            egui::Image::new((tex.id(), r.size())).paint_at(ui, r);
-            theme::corner_brackets(
-                ui.painter(),
-                r.expand(6.0),
-                22.0,
-                Stroke::new(2.0_f32, theme::accent()),
-            );
-        }
-        let loading = p.tex.as_ref().is_none_or(|(tid, _)| *tid != id);
-        if let Some((eid, err)) = &p.error {
-            if *eid == id && tex.is_none() {
-                ui.painter().text(
-                    avail.center(),
-                    Align2::CENTER_CENTER,
-                    format!("Vorschau nicht möglich:\n{err}"),
-                    FontId::proportional(16.0),
-                    ui.visuals().warn_fg_color,
+        let resp = ui.allocate_rect(avail, Sense::click_and_drag());
+        let max_side = ui.ctx().input(|i| i.max_texture_side).min(8192) as u32;
+        let mut want_hires = false;
+        let mut toggle_at: Option<egui::Vec2> = None;
+        {
+            let p = self.preview.as_mut().expect("Vorschau offen");
+            // Klon des Handles (günstig), damit p veränderbar bleibt
+            let tex = p
+                .tex
+                .as_ref()
+                .filter(|(tid, _)| *tid == id)
+                .map(|(_, t)| t.clone())
+                .or_else(|| self.textures.get(&id).map(|(t, _)| t.clone()));
+            if let Some(tex) = &tex {
+                let ts = tex.size_vec2();
+                // Eingepasste Größe (zoom = 1); unabhängig von der Texturauflösung
+                let fit = ts * (avail.width() / ts.x).min(avail.height() / ts.y);
+                // 100 %: echte Bildgröße (Breite/Höhe ggf. wegen Drehung tauschen)
+                let natural = meta.as_ref().and_then(|m| {
+                    let (w, h) = (m.width? as f32, m.height? as f32);
+                    let landscape_tex = ts.x >= ts.y;
+                    Some(if (w >= h) == landscape_tex {
+                        vec2(w, h)
+                    } else {
+                        vec2(h, w)
+                    })
+                });
+                p.one_to_one = natural.map(|n| n.x / fit.x).unwrap_or(ts.x / fit.x);
+                let max_zoom = (p.one_to_one * 4.0).clamp(4.0, 32.0);
+
+                // ---- Mausrad / Pinch: Zoom zur Mausposition
+                if resp.hovered() {
+                    let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+                    let factor = (scroll * 0.0018).exp() * pinch;
+                    if (factor - 1.0).abs() > 1e-4 {
+                        let anchor = resp
+                            .hover_pos()
+                            .map(|h| h - avail.center())
+                            .unwrap_or_default();
+                        p.zoom_by(factor, anchor, max_zoom);
+                    }
+                }
+                // ---- Ziehen: Ausschnitt verschieben
+                if resp.dragged() && p.zoom > 1.001 {
+                    p.pan += resp.drag_delta();
+                }
+                let size = fit * p.zoom;
+                // Bild nicht aus dem Sichtbereich schieben lassen
+                let slack = ((size - avail.size()) * 0.5).max(egui::Vec2::ZERO);
+                p.pan = p.pan.clamp(-slack, slack);
+                let r = Rect::from_center_size(avail.center() + p.pan, size);
+                let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                ui.painter_at(avail)
+                    .image(tex.id(), r, full, Color32::WHITE);
+                if p.zoom <= 1.001 {
+                    theme::corner_brackets(
+                        ui.painter(),
+                        r.expand(6.0),
+                        22.0,
+                        Stroke::new(2.0_f32, theme::accent()),
+                    );
+                }
+                // Schärfer nachladen, sobald die Textur vergrößert dargestellt wird
+                if size.x > ts.x * 1.05 && !p.hires_requested {
+                    want_hires = true;
+                }
+
+                // ---- Zoom-Leiste oben rechts
+                let pct = (p.zoom / p.one_to_one * 100.0).round();
+                let bar =
+                    Rect::from_min_size(avail.right_top() + vec2(-250.0, 8.0), vec2(242.0, 28.0));
+                let mut zoom_cmd: Option<f32> = None;
+                ui.put(bar, |ui: &mut egui::Ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if ui
+                            .add(egui::Button::new("−").min_size(vec2(26.0, 24.0)))
+                            .on_hover_text("Herauszoomen (−)")
+                            .clicked()
+                        {
+                            zoom_cmd = Some(0.8);
+                        }
+                        let (lr, _) = ui.allocate_exact_size(vec2(58.0, 24.0), Sense::hover());
+                        ui.painter().rect_filled(lr, 0.0, theme::INK);
+                        ui.painter().text(
+                            lr.center(),
+                            Align2::CENTER_CENTER,
+                            format!("{pct:.0} %"),
+                            FontId::monospace(11.0),
+                            theme::accent(),
+                        );
+                        if ui
+                            .add(egui::Button::new("+").min_size(vec2(26.0, 24.0)))
+                            .on_hover_text("Hineinzoomen (+)")
+                            .clicked()
+                        {
+                            zoom_cmd = Some(1.25);
+                        }
+                        if ui
+                            .add(egui::Button::new("EINPASSEN").min_size(vec2(0.0, 24.0)))
+                            .on_hover_text("Ganzes Bild (Esc)")
+                            .clicked()
+                        {
+                            zoom_cmd = Some(0.0);
+                        }
+                        if ui
+                            .add(egui::Button::new("1:1").min_size(vec2(0.0, 24.0)))
+                            .on_hover_text("Originalgröße (Z oder Doppelklick)")
+                            .clicked()
+                        {
+                            zoom_cmd = Some(-1.0);
+                        }
+                    })
+                    .response
+                });
+                match zoom_cmd {
+                    Some(f) if f > 0.0 => p.zoom_by(f, egui::Vec2::ZERO, max_zoom),
+                    Some(f) if f == 0.0 => p.reset_zoom(),
+                    Some(_) => {
+                        let target = if p.one_to_one > 1.05 {
+                            p.one_to_one
+                        } else {
+                            2.0
+                        };
+                        p.zoom_by(target / p.zoom, egui::Vec2::ZERO, max_zoom);
+                    }
+                    None => {}
+                }
+                // Mini-Übersicht beim Zoomen: sichtbarer Ausschnitt im Gesamtbild
+                if p.zoom > 1.001 {
+                    let mini_w = 140.0;
+                    let mini = Rect::from_min_size(
+                        avail.right_bottom() - vec2(mini_w + 10.0, mini_w * ts.y / ts.x + 10.0),
+                        vec2(mini_w, mini_w * ts.y / ts.x),
+                    );
+                    let painter = ui.painter_at(avail);
+                    painter.rect_filled(mini.expand(3.0), 0.0, theme::INK);
+                    painter.image(tex.id(), mini, full, Color32::WHITE);
+                    let vis = avail.intersect(r);
+                    let to_mini = |pt: egui::Pos2| mini.min + (pt - r.min) / size * mini.size();
+                    let view = Rect::from_min_max(to_mini(vis.min), to_mini(vis.max));
+                    painter.rect_stroke(
+                        view,
+                        0.0,
+                        Stroke::new(2.0_f32, theme::accent()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+            let loading = p.tex.as_ref().is_none_or(|(tid, _)| *tid != id);
+            if let Some((eid, err)) = &p.error {
+                if *eid == id && tex.is_none() {
+                    ui.painter().text(
+                        avail.center(),
+                        Align2::CENTER_CENTER,
+                        format!("Vorschau nicht möglich:\n{err}"),
+                        FontId::proportional(16.0),
+                        ui.visuals().warn_fg_color,
+                    );
+                }
+            } else if loading {
+                ui.put(
+                    Rect::from_center_size(avail.left_top() + vec2(24.0, 24.0), vec2(20.0, 20.0)),
+                    egui::Spinner::new(),
                 );
             }
-        } else if loading {
-            ui.put(
-                Rect::from_center_size(avail.right_top() + vec2(-24.0, 24.0), vec2(20.0, 20.0)),
-                egui::Spinner::new(),
-            );
         }
-        // Schwebende Navigationsknöpfe
+        if want_hires {
+            self.request_hires_preview(max_side);
+        }
+        let zoomed = self.preview.as_ref().is_some_and(|p| p.zoom > 1.001);
+
+        // Navigationsknöpfe (nur ohne Zoom – dann gehört das Ziehen dem Bild)
         let hover_pos = ui.input(|i| i.pointer.hover_pos());
-        for (dir, x, glyph) in [
-            (-1isize, avail.left() + 34.0, "◀"),
-            (1, avail.right() - 34.0, "▶"),
-        ] {
-            let enabled = if dir < 0 { idx > 0 } else { idx + 1 < n };
-            if !enabled {
-                continue;
-            }
-            let c = pos2(x, avail.center().y);
-            let near = hover_pos
-                .is_some_and(|p| (p.x - x).abs() < avail.width() * 0.2 && avail.contains(p));
-            let alpha = if near { 200 } else { 90 };
-            ui.painter()
-                .circle_filled(c, 22.0, Color32::from_black_alpha(alpha));
-            ui.painter().text(
-                c,
-                Align2::CENTER_CENTER,
-                glyph,
-                FontId::proportional(18.0),
-                Color32::WHITE,
-            );
-        }
-        if resp.clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                let rel = (pos.x - avail.left()) / avail.width();
-                if rel < 0.33 {
-                    nav = Some(-1);
-                } else if rel > 0.67 {
-                    nav = Some(1);
+        if !zoomed {
+            for (dir, x, glyph) in [
+                (-1isize, avail.left() + 30.0, "◀"),
+                (1, avail.right() - 30.0, "▶"),
+            ] {
+                let enabled = if dir < 0 { idx > 0 } else { idx + 1 < n };
+                if !enabled {
+                    continue;
+                }
+                let c = pos2(x, avail.center().y);
+                let near = hover_pos
+                    .is_some_and(|p| (p.x - x).abs() < avail.width() * 0.2 && avail.contains(p));
+                let r = Rect::from_center_size(c, vec2(40.0, 56.0));
+                if near {
+                    ui.painter().rect_filled(r, 0.0, theme::accent());
+                    ui.painter().text(
+                        c,
+                        Align2::CENTER_CENTER,
+                        glyph,
+                        FontId::proportional(18.0),
+                        theme::on_accent(),
+                    );
+                } else {
+                    ui.painter().rect_filled(
+                        r,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(12, 12, 14, 150),
+                    );
+                    ui.painter().text(
+                        c,
+                        Align2::CENTER_CENTER,
+                        glyph,
+                        FontId::proportional(18.0),
+                        Color32::WHITE,
+                    );
                 }
             }
         }
         if resp.double_clicked() {
-            close = true;
+            // Doppelklick: Einpassen ↔ 100 % an der Mausposition
+            toggle_at = Some(
+                resp.interact_pointer_pos()
+                    .map(|p| p - avail.center())
+                    .unwrap_or_default(),
+            );
+        } else if resp.clicked() && !zoomed {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let rel = (pos.x - avail.left()) / avail.width();
+                if rel < 0.2 {
+                    nav = Some(-1);
+                } else if rel > 0.8 {
+                    nav = Some(1);
+                }
+            }
+        }
+        if let Some(a) = toggle_at {
+            self.toggle_zoom(Some(a));
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(if zoomed {
+                if resp.dragged() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                }
+            } else {
+                egui::CursorIcon::ZoomIn
+            });
         }
         if let Some(d) = nav {
             self.move_cursor(d, false);

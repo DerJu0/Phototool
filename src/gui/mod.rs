@@ -96,6 +96,45 @@ struct Preview {
     index: usize,
     tex: Option<(i64, egui::TextureHandle)>,
     error: Option<(i64, String)>,
+    /// Zoom relativ zur eingepassten Größe (1 = ganzes Bild sichtbar)
+    zoom: f32,
+    /// Verschiebung des Bildmittelpunkts (Bildschirmpunkte)
+    pan: egui::Vec2,
+    /// Volle Auflösung wurde bereits angefordert
+    hires_requested: bool,
+    /// Zoomwert, bei dem ein Bildpunkt einem Bildschirmpunkt entspricht (100 %)
+    one_to_one: f32,
+}
+
+impl Preview {
+    fn new(index: usize) -> Self {
+        Self {
+            index,
+            tex: None,
+            error: None,
+            zoom: 1.0,
+            pan: egui::Vec2::ZERO,
+            hires_requested: false,
+            one_to_one: 1.0,
+        }
+    }
+
+    /// Zoomt um actor um den Punkt nchor (relativ zur Bildflächen-Mitte).
+    fn zoom_by(&mut self, factor: f32, anchor: egui::Vec2, max_zoom: f32) {
+        let new = (self.zoom * factor).clamp(1.0, max_zoom.max(1.0));
+        let f = new / self.zoom;
+        // Der Bildpunkt unter nchor bleibt an Ort und Stelle
+        self.pan = anchor - (anchor - self.pan) * f;
+        self.zoom = new;
+        if self.zoom <= 1.0001 {
+            self.pan = egui::Vec2::ZERO;
+        }
+    }
+
+    fn reset_zoom(&mut self) {
+        self.zoom = 1.0;
+        self.pan = egui::Vec2::ZERO;
+    }
 }
 
 enum Confirm {
@@ -185,7 +224,9 @@ enum Action {
     ToggleSidebar,
     /// Datumsfilter setzen (Wert in Such-Syntax, z. B. 01.01.2026) oder entfernen
     SetDate(Option<String>),
-    /// Suchbegriff eines Bereichs setzen/entfernen (z. B. Sterne, Farbe)
+    /// Einzelansicht: zwischen „Einpassen“ und 100 % wechseln
+    ToggleZoom,
+    /// Einzelansicht: zwischen     /// Suchbegriff eines Bereichs setzen/entfernen (z. B. Sterne, Farbe)
     SetScopeTerm(SearchScope, Option<String>),
     SetRating(u8),
     SetLabel(u8),
@@ -894,7 +935,7 @@ impl App {
         self.ensure_visible(new);
         if let Some(p) = &mut self.preview {
             if p.index != new {
-                p.index = new;
+                *p = Preview::new(new);
                 self.request_preview();
             }
         }
@@ -1015,12 +1056,47 @@ impl App {
         self.selection.insert(self.ids[idx]);
         self.sel_gen += 1;
         self.anchor = Some(idx);
-        self.preview = Some(Preview {
-            index: idx,
-            tex: None,
-            error: None,
-        });
+        self.preview = Some(Preview::new(idx));
         self.request_preview();
+    }
+
+    /// Einzelansicht: Einpassen ↔ 100 % (bei kleinen Bildern 2×), um nchor herum.
+    fn toggle_zoom(&mut self, anchor: Option<egui::Vec2>) {
+        if let Some(p) = &mut self.preview {
+            if p.zoom > 1.001 {
+                p.reset_zoom();
+            } else {
+                let target = if p.one_to_one > 1.05 {
+                    p.one_to_one
+                } else {
+                    2.0
+                };
+                p.zoom_by(target, anchor.unwrap_or_default(), 32.0);
+            }
+        }
+    }
+
+    /// Lädt das aktuelle Foto in voller Auflösung (für starkes Hineinzoomen).
+    fn request_hires_preview(&mut self, max_side: u32) {
+        let Some(p) = self.preview.as_mut() else {
+            return;
+        };
+        if p.hires_requested {
+            return;
+        }
+        p.hires_requested = true;
+        let Some(&id) = self.ids.get(p.index) else {
+            return;
+        };
+        if let Some(m) = self.meta.get(&id) {
+            self.loader.request_preview(Job {
+                id,
+                path: m.path.clone(),
+                size: m.size,
+                mtime: m.mtime,
+                kind: JobKind::Preview(max_side),
+            });
+        }
     }
 
     fn request_preview(&mut self) {
@@ -1244,7 +1320,11 @@ impl App {
                 }
                 Ok(img) if msg.preview => {
                     if let Some(p) = &mut self.preview {
-                        if self.ids.get(p.index) == Some(&msg.id) {
+                        // Eine bereits größere Version (volle Auflösung) nicht überschreiben
+                        let bigger = p.tex.as_ref().is_some_and(|(tid, t)| {
+                            *tid == msg.id && t.size()[0] * t.size()[1] >= img.size[0] * img.size[1]
+                        });
+                        if self.ids.get(p.index) == Some(&msg.id) && !bigger {
                             let tex = ctx.load_texture(
                                 format!("preview-{}", msg.id),
                                 img,
@@ -1389,7 +1469,24 @@ impl App {
                 self.save_setting("inspector", v);
             }
             Key::F1 => self.show_help = !self.show_help,
-            Key::Escape if pv => self.preview = None,
+            Key::Escape if pv => {
+                // Erst Zoom zurücksetzen, dann schließen
+                match &mut self.preview {
+                    Some(p) if p.zoom > 1.001 => p.reset_zoom(),
+                    _ => self.preview = None,
+                }
+            }
+            Key::Plus | Key::Equals if pv => {
+                if let Some(p) = &mut self.preview {
+                    p.zoom_by(1.25, egui::Vec2::ZERO, 32.0);
+                }
+            }
+            Key::Minus if pv => {
+                if let Some(p) = &mut self.preview {
+                    p.zoom_by(0.8, egui::Vec2::ZERO, 32.0);
+                }
+            }
+            Key::Z if pv => self.deferred.push(Action::ToggleZoom),
             Key::Escape if self.view != ViewMode::Grid => self.view = ViewMode::Grid,
             Key::C if !m.command && !pv => self.deferred.push(Action::OpenCompare),
             Key::Escape => self.clear_selection(),
@@ -1746,6 +1843,7 @@ impl App {
                 }
             }
             Action::SetDate(v) => self.set_date_term(v),
+            Action::ToggleZoom => self.toggle_zoom(None),
         }
     }
 
