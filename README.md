@@ -27,7 +27,7 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 Voraussetzung ist eine aktuelle [Rust-Toolchain](https://rustup.rs) (≥ 1.82).
 
 ```powershell
-git clone https://github.com/<user>/phototool.git
+git clone https://github.com/DerJu0/phototool.git
 cd phototool
 cargo build --release
 .\target\release\phototool.exe
