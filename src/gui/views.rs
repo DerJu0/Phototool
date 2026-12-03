@@ -131,7 +131,8 @@ impl App {
                             }
                             let mut aa = self.auto_advance;
                             if ui
-                                .checkbox(&mut aa, "Nach Zuweisung zum nächsten Foto")
+                                .checkbox(&mut aa, "Nach Tasten-Zuweisung (1–9) zum nächsten Foto")
+                                .on_hover_text("Gilt nur für Tastenkürzel (1–9, 0, Strg+0–5). Klicks im Info-Bereich oder in Menüs bleiben beim aktuellen Foto.")
                                 .changed()
                             {
                                 self.auto_advance = aa;

@@ -318,6 +318,8 @@ struct App {
     viewport_h: f32,
     pending_scroll: Option<f32>,
     auto_advance: bool,
+    /// Zuweisung kam per Tastenkürzel – nur dann springt „Nach Zuweisung weiter“
+    key_assign: bool,
     show_inspector: bool,
     show_help: bool,
     theme: ThemeChoice,
@@ -437,6 +439,7 @@ impl App {
             viewport_h: 600.0,
             pending_scroll: None,
             auto_advance,
+            key_assign: false,
             show_inspector,
             show_help: false,
             theme,
@@ -1075,8 +1078,11 @@ impl App {
         }
     }
 
+    /// Springt zum nächsten Foto, wenn per Tastatur zugewiesen wurde. Klicks im
+    /// Info-Bereich oder in Menüs bleiben beim aktuellen Foto.
     fn after_assign(&mut self, n: usize) {
-        if self.auto_advance && n == 1 {
+        let by_key = std::mem::take(&mut self.key_assign);
+        if self.auto_advance && by_key && n == 1 {
             if let Some(c) = self.cursor {
                 if c + 1 < self.ids.len() {
                     self.set_cursor(c + 1, false);
@@ -1486,6 +1492,7 @@ impl App {
         };
         if let (Some(d), true) = (digit, m.command && !m.shift) {
             if d <= 5 {
+                self.key_assign = true;
                 self.deferred.push(Action::SetRating(d));
             }
             return;
@@ -1508,6 +1515,7 @@ impl App {
             return;
         }
         if let Some(d) = digit {
+            self.key_assign = true;
             if d == 0 {
                 self.clear_categories();
             } else if let Some(c) = self.categories.iter().find(|c| c.hotkey == Some(d)) {
@@ -2208,6 +2216,8 @@ impl eframe::App for App {
         for a in actions {
             self.run_action(a);
         }
+        // Nicht verbrauchtes Tastatur-Flag darf keinen späteren Klick beeinflussen
+        self.key_assign = false;
         self.dialogs(ctx);
         self.props_window(ctx);
         self.stats_window(ctx);
