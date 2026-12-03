@@ -10,6 +10,9 @@
 //! `theme.rs` = Erscheinungsbild und Widgets, `loader.rs` = Hintergrund-Lader.
 
 mod loader;
+mod map;
+mod menus;
+mod props;
 mod theme;
 mod views;
 
@@ -25,13 +28,18 @@ use phototool::scanner::{self, ScanProgress};
 use phototool::search::SearchScope;
 use phototool::thumbs::ThumbCache;
 use phototool::util::fmt_count;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use theme::Toast;
+
+/// (Auswahl-Generation, Vorschau-Index, Cursor)
+type TargetKey = (u64, Option<usize>, Option<usize>);
 
 const MAX_TEXTURES: usize = 2000;
 const MAX_META: usize = 50_000;
@@ -150,6 +158,23 @@ enum Action {
     ClearCategories,
     AddTag(String),
     RemoveTag(i64),
+    /// Tag für die Auswahl umschalten (alle haben ihn → entfernen, sonst hinzufügen)
+    ToggleTag(i64),
+    FocusTagInput,
+    OpenPreview(usize),
+    OpenExternal(String),
+    OpenProps(i64),
+    ShowOnMap(i64),
+    SetView(ViewMode),
+    ShowArea([f64; 4]),
+    ToggleSidebar,
+    ClearSelection,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Grid,
+    Map,
 }
 
 struct App {
@@ -178,7 +203,19 @@ struct App {
     selection: HashSet<i64>,
     cursor: Option<usize>,
     anchor: Option<usize>,
+    /// Wird bei jeder Änderung von Auswahl/Ansicht erhöht (für den Ziel-Cache)
+    sel_gen: u64,
+    targets_cache: RefCell<Option<(TargetKey, Rc<Vec<i64>>)>>,
 
+    // Karte, Eigenschaften, Kontextmenü
+    view: ViewMode,
+    map: map::MapView,
+    map_dirty: bool,
+    props: Option<props::PropsWindow>,
+    deferred: Vec<Action>,
+    sidebar_collapsed: bool,
+    /// Breite der rechten Werkzeugleisten-Gruppe (vom letzten Frame)
+    toolbar_right_w: f32,
     // Bibliotheksdaten
     categories: Vec<Category>,
     tags: Vec<Tag>,
@@ -239,6 +276,8 @@ impl App {
         let show_inspector = setting("inspector").map(|s| s == "1").unwrap_or(true);
         let auto_advance = setting("auto_advance").map(|s| s == "1").unwrap_or(true);
         let crop_tiles = setting("crop").map(|s| s == "1").unwrap_or(true);
+        let sidebar_collapsed = setting("sidebar_collapsed").is_some_and(|s| s == "1");
+        let map = map::MapView::new(lib.dir.join("tiles"), cc.egui_ctx.clone());
         let sort = match setting("sort").as_deref() {
             Some("desc") => SortOrder::DateDesc,
             Some("name") => SortOrder::Name,
@@ -269,6 +308,15 @@ impl App {
             selection: HashSet::new(),
             cursor: None,
             anchor: None,
+            sel_gen: 0,
+            targets_cache: RefCell::new(None),
+            view: ViewMode::Grid,
+            map,
+            map_dirty: true,
+            props: None,
+            deferred: Vec::new(),
+            sidebar_collapsed,
+            toolbar_right_w: 480.0,
             categories: Vec::new(),
             tags: Vec::new(),
             years: Vec::new(),
@@ -412,6 +460,8 @@ impl App {
             let set: HashSet<i64> = self.ids.iter().copied().collect();
             self.selection.retain(|id| set.contains(id));
         }
+        self.sel_gen += 1;
+        self.map_dirty = true;
         self.cursor = cursor_id.and_then(|cid| self.ids.iter().position(|&i| i == cid));
         self.anchor = self.cursor;
         if reset_scroll {
@@ -619,32 +669,58 @@ impl App {
     // ----------------------------------------------------------- Auswahl
 
     /// Fotos, auf die sich eine Aktion bezieht: Vorschau > Auswahl > Cursor.
-    fn targets(&self) -> Vec<i64> {
-        if let Some(p) = &self.preview {
-            return self.ids.get(p.index).copied().into_iter().collect();
-        }
-        if !self.selection.is_empty() {
-            if self.selection.len() < 10_000 {
-                let mut v: Vec<(usize, i64)> = self
-                    .selection
-                    .iter()
-                    .filter_map(|id| self.ids.iter().position(|x| x == id).map(|i| (i, *id)))
-                    .collect();
-                v.sort();
-                return v.into_iter().map(|x| x.1).collect();
+    /// Ergebnis wird zwischengespeichert, weil der Info-Bereich es in jedem Frame braucht.
+    fn targets(&self) -> Rc<Vec<i64>> {
+        let key = (
+            self.sel_gen,
+            self.preview.as_ref().map(|p| p.index),
+            self.cursor,
+        );
+        if let Some((k, v)) = &*self.targets_cache.borrow() {
+            if *k == key {
+                return v.clone();
             }
-            return self.selection.iter().copied().collect();
         }
-        self.cursor
-            .and_then(|c| self.ids.get(c).copied())
-            .into_iter()
-            .collect()
+        let v: Vec<i64> = if let Some(p) = &self.preview {
+            self.ids.get(p.index).copied().into_iter().collect()
+        } else if self.selection.len() == 1 {
+            self.selection.iter().copied().collect()
+        } else if !self.selection.is_empty() {
+            // Ein Durchlauf über alle IDs – liefert die Anzeigereihenfolge, O(n)
+            self.ids
+                .iter()
+                .copied()
+                .filter(|id| self.selection.contains(id))
+                .collect()
+        } else {
+            self.cursor
+                .and_then(|c| self.ids.get(c).copied())
+                .into_iter()
+                .collect()
+        };
+        let v = Rc::new(v);
+        *self.targets_cache.borrow_mut() = Some((key, v.clone()));
+        v
     }
 
+    fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.sel_gen += 1;
+    }
+
+    /// Mausklick auf eine Kachel – wie im Windows-Explorer:
+    /// Klick = nur dieses Foto, Strg+Klick = hinzufügen/entfernen,
+    /// Umschalt+Klick = Bereich vom Ankerfoto bis hier (Strg+Umschalt ergänzt).
     fn click(&mut self, idx: usize, m: Modifiers) {
         let id = self.ids[idx];
+        self.sel_gen += 1;
         if m.shift {
-            let a = self.anchor.unwrap_or(idx);
+            let a = self
+                .anchor
+                .or(self.cursor)
+                .unwrap_or(idx)
+                .min(self.ids.len() - 1);
+            self.anchor = Some(a);
             if !m.command {
                 self.selection.clear();
             }
@@ -675,6 +751,7 @@ impl App {
 
     fn set_cursor(&mut self, new: usize, extend: bool) {
         let old = self.cursor.unwrap_or(new);
+        self.sel_gen += 1;
         self.cursor = Some(new);
         if extend {
             let a = self.anchor.unwrap_or(old);
@@ -809,6 +886,7 @@ impl App {
         self.cursor = Some(idx);
         self.selection.clear();
         self.selection.insert(self.ids[idx]);
+        self.sel_gen += 1;
         self.anchor = Some(idx);
         self.preview = Some(Preview {
             index: idx,
@@ -1106,6 +1184,11 @@ impl App {
         let ext = m.shift && !pv;
         match key {
             Key::F5 => self.refresh_all(false),
+            Key::Enter if m.alt => {
+                if let Some(&id) = self.targets().first() {
+                    self.deferred.push(Action::OpenProps(id));
+                }
+            }
             Key::Slash => self.focus_search = true,
             Key::T => {
                 self.show_inspector = true;
@@ -1118,7 +1201,8 @@ impl App {
             }
             Key::F1 => self.show_help = !self.show_help,
             Key::Escape if pv => self.preview = None,
-            Key::Escape => self.selection.clear(),
+            Key::Escape if self.view == ViewMode::Map => self.view = ViewMode::Grid,
+            Key::Escape => self.clear_selection(),
             Key::Enter | Key::Space if pv => self.preview = None,
             Key::Enter | Key::Space => {
                 if let Some(c) = self.cursor.or((!self.ids.is_empty()).then_some(0)) {
@@ -1133,7 +1217,19 @@ impl App {
             Key::PageDown => self.move_cursor(if pv { 1 } else { page }, ext),
             Key::Home if !self.ids.is_empty() => self.set_cursor(0, ext),
             Key::End if !self.ids.is_empty() => self.set_cursor(self.ids.len() - 1, ext),
-            Key::A if m.command && !pv => self.selection = self.ids.iter().copied().collect(),
+            Key::A if m.command && !pv => {
+                self.selection = self.ids.iter().copied().collect();
+                self.sel_gen += 1;
+            }
+            Key::B if m.command => self.deferred.push(Action::ToggleSidebar),
+            Key::M if !pv => {
+                let v = if self.view == ViewMode::Map {
+                    ViewMode::Grid
+                } else {
+                    ViewMode::Map
+                };
+                self.deferred.push(Action::SetView(v));
+            }
             _ => {}
         }
         let _ = ctx;
@@ -1299,6 +1395,65 @@ impl App {
             Action::ClearCategories => self.clear_categories(),
             Action::AddTag(name) => self.add_tag(&name),
             Action::RemoveTag(id) => self.remove_tag(id),
+            Action::ToggleTag(id) => {
+                let targets = self.targets();
+                self.ensure_meta(&targets);
+                let all = targets
+                    .iter()
+                    .all(|t| self.meta.get(t).is_some_and(|m| m.tags.contains(&id)));
+                if all {
+                    self.remove_tag(id);
+                } else {
+                    let name = self.tag_name(id);
+                    self.add_tag(&name);
+                }
+            }
+            Action::FocusTagInput => {
+                self.show_inspector = true;
+                self.focus_tag = true;
+            }
+            Action::OpenPreview(idx) => {
+                if idx < self.ids.len() {
+                    self.open_preview(idx);
+                }
+            }
+            Action::OpenExternal(path) => open_external(&path),
+            Action::OpenProps(id) => {
+                self.ensure_meta(&[id]);
+                if let Some(m) = self.meta.get(&id) {
+                    self.props = Some(props::PropsWindow::load(m));
+                }
+            }
+            Action::ShowOnMap(id) => {
+                self.ensure_meta(&[id]);
+                if let Some((lat, lon)) = self.meta.get(&id).and_then(|m| m.gps) {
+                    self.preview = None;
+                    self.view = ViewMode::Map;
+                    self.map.focus(lat, lon);
+                } else {
+                    self.notify_err("Dieses Foto hat keine GPS-Daten");
+                }
+            }
+            Action::SetView(v) => {
+                self.view = v;
+                if v == ViewMode::Map {
+                    self.preview = None;
+                }
+            }
+            Action::ShowArea(b) => {
+                self.view = ViewMode::Grid;
+                let f = Filter {
+                    geo: Some(b),
+                    ..self.filter.clone()
+                };
+                self.set_filter(f);
+            }
+            Action::ToggleSidebar => {
+                self.sidebar_collapsed = !self.sidebar_collapsed;
+                let v = if self.sidebar_collapsed { "1" } else { "0" };
+                self.save_setting("sidebar_collapsed", v);
+            }
+            Action::ClearSelection => self.clear_selection(),
         }
     }
 
@@ -1342,6 +1497,22 @@ impl App {
                 ..
             } => self.start_export(source, dest, mode, by_year),
         }
+    }
+}
+
+/// Öffnet eine Datei mit dem Standardprogramm des Systems.
+fn open_external(path: &str) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     }
 }
 
@@ -1390,7 +1561,11 @@ impl eframe::App for App {
         let mut actions = Vec::new();
         self.toolbar(ctx, &mut actions);
         self.status_bar(ctx, &mut actions);
-        self.sidebar(ctx, &mut actions);
+        if self.sidebar_collapsed {
+            self.sidebar_mini(ctx, &mut actions);
+        } else {
+            self.sidebar(ctx, &mut actions);
+        }
         if self.show_inspector {
             self.inspector(ctx, &mut actions);
         }
@@ -1404,16 +1579,34 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 if self.preview.is_some() {
                     self.preview_view(ui, &mut actions);
+                } else if self.view == ViewMode::Map {
+                    if self.map_dirty {
+                        self.map_dirty = false;
+                        let f = Filter {
+                            geo: None,
+                            ..self.filter.clone()
+                        };
+                        let r = self.db.geo_points(&f);
+                        if let Some(points) = self.report(r) {
+                            self.map.set_points(points);
+                        }
+                    }
+                    if let Some(map::MapEvent::ShowArea(b)) = self.map.show(ui) {
+                        actions.push(Action::ShowArea(b));
+                    }
                 } else if self.ids.is_empty() {
                     self.empty_state(ui, &mut actions);
                 } else {
+                    self.selection_bar(ui, &mut actions);
                     self.grid(ui);
                 }
             });
+        actions.append(&mut self.deferred);
         for a in actions {
             self.run_action(a);
         }
         self.dialogs(ctx);
+        self.props_window(ctx);
         self.help_window(ctx);
         theme::show_toasts(ctx, &mut self.toasts);
         self.evict();

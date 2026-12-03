@@ -17,7 +17,7 @@ use std::time::Duration;
 
 /// Version der Metadaten-Auswertung. Fotos mit kleinerer Version werden beim
 /// nächsten Scan neu ausgewertet (z. B. um das Objektiv nachzutragen).
-pub const META_VERSION: i64 = 2;
+pub const META_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS photos (
     height       INTEGER,
     orientation  INTEGER NOT NULL DEFAULT 1,
     lens         TEXT,
-    meta_version INTEGER NOT NULL DEFAULT 0
+    meta_version INTEGER NOT NULL DEFAULT 0,
+    gps_lat      REAL,
+    gps_lon      REAL
 );
 CREATE INDEX IF NOT EXISTS idx_photos_date ON photos(date);
 CREATE INDEX IF NOT EXISTS idx_photos_root ON photos(root_id);
@@ -97,6 +99,8 @@ pub struct NewPhoto {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub orientation: u8,
+    /// GPS-Position (Breite, Länge)
+    pub gps: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +119,7 @@ pub struct Photo {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub orientation: u8,
+    pub gps: Option<(f64, f64)>,
     pub categories: Vec<i64>,
     pub tags: Vec<i64>,
 }
@@ -178,6 +183,8 @@ pub struct Filter {
     /// Bereich für freie Suchwörter
     pub scope: SearchScope,
     pub sort: SortOrder,
+    /// Kartenausschnitt: (min. Breite, min. Länge, max. Breite, max. Länge)
+    pub geo: Option<[f64; 4]>,
 }
 
 impl Filter {
@@ -324,6 +331,11 @@ impl Db {
             self.conn
                 .execute_batch("ALTER TABLE photos ADD COLUMN lens TEXT;")?;
         }
+        if !cols.iter().any(|c| c == "gps_lat") {
+            self.conn.execute_batch(
+                "ALTER TABLE photos ADD COLUMN gps_lat REAL; ALTER TABLE photos ADD COLUMN gps_lon REAL;",
+            )?;
+        }
         if !cols.iter().any(|c| c == "meta_version") {
             self.conn.execute_batch(
                 "ALTER TABLE photos ADD COLUMN meta_version INTEGER NOT NULL DEFAULT 0;",
@@ -440,15 +452,17 @@ impl Db {
         {
             let mut st = tx.prepare_cached(
                 "INSERT INTO photos(root_id, path, dir, name, size, mtime, date, date_exif,
-                                    camera, width, height, orientation, lens, meta_version)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                                    camera, width, height, orientation, lens, meta_version,
+                                    gps_lat, gps_lon)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT(path) DO UPDATE SET
                     root_id = excluded.root_id, dir = excluded.dir, name = excluded.name,
                     size = excluded.size, mtime = excluded.mtime, date = excluded.date,
                     date_exif = excluded.date_exif, camera = excluded.camera,
                     width = excluded.width, height = excluded.height,
                     orientation = excluded.orientation, lens = excluded.lens,
-                    meta_version = excluded.meta_version",
+                    meta_version = excluded.meta_version,
+                    gps_lat = excluded.gps_lat, gps_lon = excluded.gps_lon",
             )?;
             for p in photos {
                 st.execute(params![
@@ -465,7 +479,9 @@ impl Db {
                     p.height,
                     p.orientation,
                     p.lens,
-                    META_VERSION
+                    META_VERSION,
+                    p.gps.map(|g| g.0),
+                    p.gps.map(|g| g.1)
                 ])?;
             }
         }
@@ -509,7 +525,35 @@ impl Db {
     /// IDs aller Fotos, die zum Filter passen – in Sortierreihenfolge.
     /// Nur IDs (8 Byte/Foto), damit auch Millionen Fotos kaum Speicher brauchen.
     pub fn query_ids(&self, f: &Filter) -> Result<Vec<i64>> {
-        let mut sql = String::from("SELECT p.id FROM photos p WHERE 1=1");
+        let (mut sql, args) = Self::where_clause("SELECT p.id FROM photos p", f);
+        sql.push_str(match f.sort {
+            SortOrder::DateAsc => " ORDER BY p.date, p.id",
+            SortOrder::DateDesc => " ORDER BY p.date DESC, p.id DESC",
+            SortOrder::Name => " ORDER BY p.name COLLATE NOCASE, p.id",
+            SortOrder::Path => " ORDER BY p.path",
+        });
+        let mut st = self.conn.prepare(&sql)?;
+        let ids = st
+            .query_map(params_from_iter(args.iter()), |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        Ok(ids)
+    }
+
+    /// GPS-Positionen (id, Breite, Länge) aller Fotos, die zum Filter passen.
+    pub fn geo_points(&self, f: &Filter) -> Result<Vec<(i64, f64, f64)>> {
+        let (mut sql, args) =
+            Self::where_clause("SELECT p.id, p.gps_lat, p.gps_lon FROM photos p", f);
+        sql.push_str(" AND p.gps_lat IS NOT NULL AND p.gps_lon IS NOT NULL");
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Baut "<select> WHERE …" für einen Filter.
+    fn where_clause(select: &str, f: &Filter) -> (String, Vec<Value>) {
+        let mut sql = format!("{select} WHERE 1=1");
         let mut args: Vec<Value> = Vec::new();
         match f.category {
             CategoryFilter::All => {}
@@ -536,20 +580,19 @@ impl Db {
             sql.push_str(" AND p.root_id = ?");
             args.push(Value::Integer(r));
         }
+        if let Some([la0, lo0, la1, lo1]) = f.geo {
+            sql.push_str(" AND p.gps_lat BETWEEN ? AND ? AND p.gps_lon BETWEEN ? AND ?");
+            args.extend([
+                Value::Real(la0),
+                Value::Real(la1),
+                Value::Real(lo0),
+                Value::Real(lo1),
+            ]);
+        }
         for term in search::parse(&f.query, f.scope) {
             term_sql(&term, &mut sql, &mut args);
         }
-        sql.push_str(match f.sort {
-            SortOrder::DateAsc => " ORDER BY p.date, p.id",
-            SortOrder::DateDesc => " ORDER BY p.date DESC, p.id DESC",
-            SortOrder::Name => " ORDER BY p.name COLLATE NOCASE, p.id",
-            SortOrder::Path => " ORDER BY p.path",
-        });
-        let mut st = self.conn.prepare(&sql)?;
-        let ids = st
-            .query_map(params_from_iter(args.iter()), |r| r.get(0))?
-            .collect::<Result<Vec<i64>, _>>()?;
-        Ok(ids)
+        (sql, args)
     }
 
     /// Details zu den angegebenen IDs (Reihenfolge nicht garantiert).
@@ -559,7 +602,7 @@ impl Db {
             let ph = placeholders(chunk.len());
             let mut st = self.conn.prepare(&format!(
                 "SELECT id, root_id, path, dir, name, size, mtime, date, date_exif, camera,
-                        width, height, orientation, lens
+                        width, height, orientation, lens, gps_lat, gps_lon
                  FROM photos WHERE id IN ({ph})"
             ))?;
             let rows = st.query_map(params_from_iter(chunk.iter()), |r| {
@@ -578,6 +621,10 @@ impl Db {
                     height: r.get(11)?,
                     orientation: r.get(12)?,
                     lens: r.get(13)?,
+                    gps: match (r.get::<_, Option<f64>>(14)?, r.get::<_, Option<f64>>(15)?) {
+                        (Some(a), Some(b)) => Some((a, b)),
+                        _ => None,
+                    },
                     categories: Vec::new(),
                     tags: Vec::new(),
                 })
@@ -995,6 +1042,7 @@ mod tests {
             width: Some(10),
             height: Some(10),
             orientation: 1,
+            gps: None,
         }
     }
 
@@ -1153,6 +1201,31 @@ mod tests {
         assert_eq!(q(&db, "tag:landschaft"), 2);
         db.delete_tag(natur).unwrap();
         assert_eq!(q(&db, "tag:landschaft"), 0);
+    }
+
+    #[test]
+    fn geo_filter() {
+        let (mut db, root) = setup();
+        let mut p = photo("/fotos/berlin.jpg", "2022-01-01 10:00:00", "X", None);
+        p.gps = Some((52.52, 13.405));
+        let mut q2 = photo("/fotos/sydney.jpg", "2022-01-02 10:00:00", "X", None);
+        q2.gps = Some((-33.86, 151.21));
+        db.upsert_photos(root, &[p, q2]).unwrap();
+        let all = db.geo_points(&Filter::default()).unwrap();
+        assert_eq!(all.len(), 2);
+        let europe = Filter {
+            geo: Some([35.0, -10.0, 70.0, 40.0]),
+            ..Default::default()
+        };
+        assert_eq!(db.query_ids(&europe).unwrap().len(), 1);
+        assert_eq!(db.geo_points(&europe).unwrap().len(), 1);
+        let ids = db
+            .query_ids(&Filter {
+                query: "name:berlin".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(db.get_photos(&ids).unwrap()[0].gps, Some((52.52, 13.405)));
     }
 
     #[test]

@@ -8,7 +8,12 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Inkrementeller Scan:** Nur neue oder geänderte Dateien werden gelesen. Ein erneuter Scan dauert dadurch nur so lange wie das Auflisten der Verzeichnisse.
 * **Schnelle Thumbnails:** Eingebettete EXIF-Vorschauen, JPEG-DCT-Skalierung und ein persistenter Thumbnail-Cache.
 * **Mit der Tastatur arbeiten:** Kategorien liegen auf den Tasten `1`–`9`; nach jeder Zuweisung springt die Auswahl zum nächsten Foto.
-* **Tags:** Freie Schlagwörter wie  Kategorien und Tags lassen sich als Ordnerstruktur `Ziel/Name/Jahr/` exportieren, entweder als Kopie oder durch Verschieben.
+* **Tags:** Freie Schlagwörter wie „Natur“, „Oma“ oder „Sonnenuntergang“, beliebig viele pro Foto, mit Vorschlägen beim Tippen.
+* **Leistungsfähige Suche:** nach Kameramodell, Objektiv, Kategorie, Tag, Dateiname und Pfad, kombinierbar und mit Ausschluss (`kamera:sony #natur -tag:privat`).
+* **Karte:** zeigt anhand der GPS-Daten, wo wie viele Fotos aufgenommen wurden; ein Klick auf einen Punkt zeigt genau diese Fotos.
+* **Wie im Explorer:** Mehrfachauswahl mit Umschalt/Strg, Rechtsklick-Menü mit Bild-Infos und ein Eigenschaften-Fenster mit allen EXIF-Details.
+* **Moderne Oberfläche:** dunkles und helles Design, einklappbare Seitenleiste (☰), Info-Bereich mit Bild, EXIF-Daten, Kategorien und Tags, Filter als entfernbare Chips.
+* **Ordnen statt nur markieren:** Kategorien und Tags lassen sich als Ordnerstruktur `Ziel/Name/Jahr/` exportieren, entweder als Kopie oder durch Verschieben.
 * **Sicher:** Originaldateien werden nur beim ausdrücklichen „Verschieben“-Export angefasst. Abgesteckte Laufwerke bleiben samt Kategorien im Index.
 
 ## Installation
@@ -34,7 +39,21 @@ Unter Linux werden zusätzlich die GTK-Header für den Ordnerdialog benötigt:
 5. **Filtern**: Kategorie, Tag, Ordner oder Jahr in der linken Leiste anklicken. Aktive Filter erscheinen als Chips unter der Suchleiste und lassen sich einzeln entfernen.
 6. **Exportieren**: Rechtsklick auf eine Kategorie oder einen Tag → „Exportieren (kopieren/verschieben)“.
 
-Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. einen Tag schon haben (z. B. „Natur 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln und „Nach Zuweisung weiter“ einstellen.
+Der **Info-Bereich** rechts (`I`) zeigt Vorschau, Datum, Kamera, Objektiv, Auflösung und Ordner des ausgewählten Fotos. Bei Mehrfachauswahl zeigt er, wie viele der Fotos eine Kategorie bzw. einen Tag schon haben (z. B. „Natur 3/5“). Unter ⚙ lassen sich Design (System/Dunkel/Hell), zugeschnittene Kacheln und „Nach Zuweisung weiter“ einstellen. Die linke Seitenleiste klappt über ☰ (oder `Strg + B`) auf einen schmalen Streifen zusammen.
+
+### Mehrfachauswahl und Rechtsklick
+
+Die Auswahl funktioniert wie im Windows-Explorer: **Klick** wählt ein Foto, **Strg + Klick** nimmt einzelne Fotos hinzu oder heraus, **Umschalt + Klick** wählt alles vom zuletzt angeklickten Foto bis zum angeklickten (z. B. 5. bis 10. Foto), **Strg + Umschalt + Klick** ergänzt einen weiteren Bereich, **Strg + A** wählt alles. Sobald mehrere Fotos ausgewählt sind, erscheint über dem Raster eine Leiste, mit der sich Kategorien und Tags für alle auf einmal setzen lassen. Tasten `1`–`9`, `0` und `T` wirken ebenfalls auf die gesamte Auswahl.
+
+Ein **Rechtsklick** auf ein Foto zeigt Dateityp, Größe, Auflösung, Aufnahmedatum, Kamera, Objektiv, Standort und Ordner und bietet: Einzelansicht, mit Standard-App öffnen, im Explorer zeigen, Pfad kopieren, auf Karte zeigen, Kategorien und Tags (☑ alle, ◩ einige, ☐ keine) sowie **Eigenschaften** (`Alt + Enter`). Das Eigenschaften-Fenster hat wie unter Windows die Registerkarten „Allgemein“ (Ort, Größe in Bytes, Erstellt/Geändert/Letzter Zugriff) und „Details“ (Blende, Belichtungszeit, ISO, Brennweite, Blitz, Weißabgleich, GPS u. v. m.).
+
+### Karte
+
+Über **🌍 Karte** in der Werkzeugleiste (oder `M`) erscheint eine Weltkarte. Fotos mit GPS-Daten werden je Zoomstufe zu Punkten zusammengefasst; die Zahl zeigt, wie viele Fotos dort entstanden sind. Mausrad oder `+`/`−` zoomen, Ziehen verschiebt, ein Klick auf einen Punkt zeigt genau diese Fotos im Raster (Filter „📍 Kartenausschnitt“). Die Karte berücksichtigt alle übrigen Filter, z. B. nur `#natur` oder nur eine Kategorie.
+
+* Kartenmaterial: © OpenStreetMap-Mitwirkende. Kacheln werden im Bibliotheksordner unter `tiles\` 30 Tage zwischengespeichert, sodass einmal angesehene Gebiete auch offline erscheinen. Ohne Internet bleiben die Foto-Punkte nutzbar.
+* Mit der Umgebungsvariable `PHOTOTOOL_TILE_URL` (z. B. `https://example.org/{z}/{x}/{y}.png`) lässt sich ein anderer Kachelserver verwenden.
+* GPS-Daten werden beim Scan gelesen. Bibliotheken aus einer früheren Version werden beim nächsten Scan automatisch ergänzt; die Statusleiste weist darauf hin.
 
 ### Suche
 
@@ -72,6 +91,10 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 | Enter / Leertaste | Einzelansicht öffnen/schließen |
 | Esc | Zurück bzw. Auswahl aufheben |
 | F5 | Ansicht aktualisieren |
+| `M` | Zwischen Fotos und Karte wechseln |
+| `Strg + B` | Seitenleiste ein-/ausklappen |
+| `Alt + Enter` | Eigenschaften |
+| Rechtsklick | Infos und Aktionen zum Foto bzw. zur Auswahl |
 | F1 | Tastenkürzel und Such-Syntax |
 
 In der Einzelansicht blättern auch Klicks ins linke oder rechte Bilddrittel.
@@ -123,6 +146,8 @@ Bei echten Kamerafotos mit EXIF-Vorschau ist die Thumbnail-Erzeugung noch einmal
 
 ```powershell
 cargo run --release --example gen_testdata -- D:\Testfotos 20000
+# mit Kamera, Objektiv und GPS-Positionen (für Suche und Karte):
+cargo run --release --example gen_testdata -- D:\Testfotos 2000 1600 --exif
 ```
 
 ## Architektur
@@ -133,12 +158,15 @@ src/
 ├── gui/
 │   ├── mod.rs     Zustand und Logik der Oberfläche (Auswahl, Filter, Jobs, Tastatur)
 │   ├── views.rs   Darstellung: Suchleiste, Seitenleiste, Raster, Info-Bereich, Einzelansicht
+│   ├── menus.rs   Rechtsklick-Menü und Aktionsleiste für Mehrfachauswahl
+│   ├── props.rs   Eigenschaften-Fenster (Allgemein / Details)
+│   ├── map.rs     Weltkarte: OSM-Kacheln mit Disk-Cache, Foto-Cluster
 │   ├── theme.rs   Dunkles/helles Design, Chips, Navigationszeilen, Toasts
 │   └── loader.rs  Thread-Pool für Thumbnails/Vorschauen mit „nur Sichtbares“-Warteschlange
 ├── db.rs          SQLite-Index (WAL), Filterabfragen, Kategorien, Tags, Einstellungen
 ├── search.rs      Such-Syntax (kamera:, objektiv:, kategorie:, tag:, name:, pfad:, -Ausschluss)
 ├── scanner.rs     Paralleler, inkrementeller Scan (jwalk + rayon)
-├── exifinfo.rs    EXIF: Datum, Kamera, Objektiv, Ausrichtung, eingebettete JPEG-Vorschauen
+├── exifinfo.rs    EXIF: Datum, Kamera, Objektiv, GPS, Ausrichtung, Detail-Eigenschaften, Vorschauen
 ├── thumbs.rs      Thumbnail-Erzeugung und -Cache
 ├── export.rs      Kategorien und Tags als Ordnerstruktur exportieren
 ├── library.rs     Speicherorte

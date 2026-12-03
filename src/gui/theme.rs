@@ -205,6 +205,31 @@ pub fn elide(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> A
     ui.fonts(|f| f.layout_job(job))
 }
 
+/// Menü-Knopf mit drei waagerechten Strichen (☰).
+pub fn hamburger(ui: &mut Ui) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 30.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, 7.0, v.widgets.hovered.weak_bg_fill);
+        }
+        let col = if resp.hovered() {
+            v.strong_text_color()
+        } else {
+            v.text_color()
+        };
+        let c = rect.center();
+        for dy in [-5.5_f32, 0.0, 5.5] {
+            ui.painter().line_segment(
+                [pos2(c.x - 8.0, c.y + dy), pos2(c.x + 8.0, c.y + dy)],
+                Stroke::new(2.0_f32, col),
+            );
+        }
+    }
+    resp
+}
+
 /// Abschnittsüberschrift der Seitenleiste.
 pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(12.0);

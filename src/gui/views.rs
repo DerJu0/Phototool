@@ -47,7 +47,11 @@ impl App {
                     ui.add(egui::Image::new((self.logo.id(), vec2(28.0, 28.0))));
                     ui.label(RichText::new("Phototool").size(18.0).strong());
                     ui.add_space(18.0);
-                    self.search_box(ui);
+                    // Breite der rechten Gruppe stammt aus dem letzten Frame → nichts überlappt
+                    let search_w =
+                        (ui.available_width() - self.toolbar_right_w - 24.0).clamp(160.0, 640.0);
+                    self.search_box(ui, search_w);
+                    ui.add_space(6.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.menu_button("⚙", |ui| {
                             ui.label(RichText::new("DESIGN").size(11.0).weak());
@@ -135,16 +139,35 @@ impl App {
                                 ..self.filter.clone()
                             }));
                         }
+                        ui.add_space(10.0);
+                        let map_on = self.view == ViewMode::Map && self.preview.is_none();
+                        if ui
+                            .selectable_label(map_on, "🌍 Karte")
+                            .on_hover_text("Aufnahmeorte auf der Karte (M)")
+                            .clicked()
+                        {
+                            actions.push(Action::SetView(ViewMode::Map));
+                        }
+                        if ui
+                            .selectable_label(!map_on, "🖼 Fotos")
+                            .on_hover_text("Fotoraster (M wechselt)")
+                            .clicked()
+                        {
+                            actions.push(Action::SetView(ViewMode::Grid));
+                            if self.preview.is_some() {
+                                self.preview = None;
+                            }
+                        }
+                        self.toolbar_right_w = ui.min_rect().width();
                     });
                 });
                 self.filter_chips(ui, actions);
             });
     }
 
-    fn search_box(&mut self, ui: &mut egui::Ui) {
+    fn search_box(&mut self, ui: &mut egui::Ui, width: f32) {
         let ctx = ui.ctx().clone();
         let id = egui::Id::new("search");
-        let width = (ui.available_width() - 520.0).clamp(220.0, 640.0);
         let v = ui.visuals().clone();
         let focused = ctx.memory(|m| m.has_focus(id));
         let stroke = if focused {
@@ -380,6 +403,13 @@ impl App {
                     actions.push(Action::ToggleYear(y));
                 }
             }
+            if f.geo.is_some() && chip(ui, "📍 Kartenausschnitt  ✖", fill, fg, stroke).clicked()
+            {
+                actions.push(Action::SetFilter(Filter {
+                    geo: None,
+                    ..f.clone()
+                }));
+            }
             if let Some(r) = f.root {
                 let name = self
                     .roots
@@ -504,6 +534,16 @@ impl App {
             .width_range(210.0..=420.0)
             .frame(frame)
             .show(ctx, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if theme::hamburger(ui)
+                        .on_hover_text("Seitenleiste einklappen (Strg + B)")
+                        .clicked()
+                    {
+                        actions.push(Action::ToggleSidebar);
+                    }
+                    ui.label(RichText::new("Navigation").weak());
+                });
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -514,6 +554,26 @@ impl App {
                         self.side_years(ui, actions);
                         ui.add_space(12.0);
                     });
+            });
+    }
+
+    /// Eingeklappte Seitenleiste: nur der ☰-Knopf.
+    pub(super) fn sidebar_mini(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(6, 4));
+        egui::SidePanel::left("sidebar_mini")
+            .resizable(false)
+            .exact_width(46.0)
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    if theme::hamburger(ui)
+                        .on_hover_text("Seitenleiste ausklappen (Strg + B)")
+                        .clicked()
+                    {
+                        actions.push(Action::ToggleSidebar);
+                    }
+                });
             });
     }
 
@@ -914,10 +974,34 @@ impl App {
                         }
                         row(ui, "Größe", human_bytes(m.size));
                         row(ui, "Ordner", m.dir.clone());
+                        if let Some((lat, lon)) = m.gps {
+                            row(ui, "Standort", format!("{lat:.5}, {lon:.5}"));
+                        }
                     });
-                if ui.button("📂 Im Explorer zeigen").clicked() {
-                    actions.push(Action::Reveal(m.path.clone()));
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button("📂 Explorer")
+                        .on_hover_text("Im Explorer zeigen")
+                        .clicked()
+                    {
+                        actions.push(Action::Reveal(m.path.clone()));
+                    }
+                    if m.gps.is_some()
+                        && ui
+                            .button("🌍 Karte")
+                            .on_hover_text("Auf Karte zeigen")
+                            .clicked()
+                    {
+                        actions.push(Action::ShowOnMap(m.id));
+                    }
+                    if ui
+                        .button("ℹ Eigenschaften")
+                        .on_hover_text("Alt + Enter")
+                        .clicked()
+                    {
+                        actions.push(Action::OpenProps(m.id));
+                    }
+                });
             }
         } else {
             ui.label(
@@ -1291,6 +1375,11 @@ impl App {
             let m = ui.input(|i| i.modifiers);
             self.click(idx, m);
         }
+        // Rechtsklick wie im Explorer: nicht ausgewähltes Foto wird zur Auswahl
+        if resp.secondary_clicked() && !self.selection.contains(&id) {
+            self.click(idx, Modifiers::NONE);
+        }
+        resp.context_menu(|ui| self.photo_menu(ui, idx));
     }
 
     // ================================================================ Leerer Zustand

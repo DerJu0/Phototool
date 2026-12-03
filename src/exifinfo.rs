@@ -16,6 +16,8 @@ pub struct ExifInfo {
     pub orientation: u8,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// GPS-Position (Breite, Länge) in Dezimalgrad
+    pub gps: Option<(f64, f64)>,
 }
 
 impl Default for ExifInfo {
@@ -27,6 +29,7 @@ impl Default for ExifInfo {
             orientation: 1,
             width: None,
             height: None,
+            gps: None,
         }
     }
 }
@@ -114,7 +117,102 @@ pub fn info_from_exif(exif: &Exif) -> ExifInfo {
         orientation: orientation(exif),
         width,
         height,
+        gps: gps(exif),
     }
+}
+
+fn gps_coord(exif: &Exif, tag: Tag, ref_tag: Tag) -> Option<f64> {
+    let f = exif.get_field(tag, In::PRIMARY)?;
+    let Value::Rational(ref v) = f.value else {
+        return None;
+    };
+    let part = |i: usize| v.get(i).map(|r| r.to_f64()).unwrap_or(0.0);
+    let deg = part(0) + part(1) / 60.0 + part(2) / 3600.0;
+    if !deg.is_finite() || v.is_empty() {
+        return None;
+    }
+    let r = ascii(exif, ref_tag, In::PRIMARY).unwrap_or_default();
+    Some(if r.starts_with(['S', 's', 'W', 'w']) {
+        -deg
+    } else {
+        deg
+    })
+}
+
+/// GPS-Position (Breite, Länge) in Dezimalgrad; `None` bei fehlenden oder unsinnigen Werten.
+pub fn gps(exif: &Exif) -> Option<(f64, f64)> {
+    let lat = gps_coord(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef)?;
+    let lon = gps_coord(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef)?;
+    let valid = (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon);
+    // 0/0 ist fast immer ein Platzhalter von Kameras ohne GPS-Fix
+    (valid && (lat.abs() > 1e-6 || lon.abs() > 1e-6)).then_some((lat, lon))
+}
+
+/// Eine Zeile im Eigenschaften-Dialog.
+#[derive(Debug, Clone)]
+pub struct Property {
+    pub group: &'static str,
+    pub label: &'static str,
+    pub value: String,
+}
+
+/// Alle für Menschen interessanten EXIF-Angaben – gruppiert wie im
+/// Windows-Eigenschaften-Dialog („Details“).
+pub fn properties(exif: &Exif) -> Vec<Property> {
+    const FIELDS: &[(&str, Tag, &str)] = &[
+        ("Bild", Tag::DateTimeOriginal, "Aufnahmedatum"),
+        ("Bild", Tag::PixelXDimension, "Breite"),
+        ("Bild", Tag::PixelYDimension, "Höhe"),
+        ("Bild", Tag::Orientation, "Ausrichtung"),
+        ("Bild", Tag::ColorSpace, "Farbraum"),
+        ("Bild", Tag::ImageDescription, "Beschreibung"),
+        ("Kamera", Tag::Make, "Hersteller"),
+        ("Kamera", Tag::Model, "Modell"),
+        ("Kamera", Tag::LensModel, "Objektiv"),
+        ("Kamera", Tag::FNumber, "Blende"),
+        ("Kamera", Tag::ExposureTime, "Belichtungszeit"),
+        ("Kamera", Tag::PhotographicSensitivity, "ISO"),
+        ("Kamera", Tag::ExposureBiasValue, "Belichtungskorrektur"),
+        ("Kamera", Tag::FocalLength, "Brennweite"),
+        ("Kamera", Tag::FocalLengthIn35mmFilm, "Brennweite (KB)"),
+        ("Kamera", Tag::Flash, "Blitz"),
+        ("Kamera", Tag::ExposureProgram, "Belichtungsprogramm"),
+        ("Kamera", Tag::MeteringMode, "Messmethode"),
+        ("Kamera", Tag::WhiteBalance, "Weißabgleich"),
+        ("Ursprung", Tag::Artist, "Autor"),
+        ("Ursprung", Tag::Copyright, "Copyright"),
+        ("Ursprung", Tag::Software, "Software"),
+        ("GPS", Tag::GPSAltitude, "Höhe"),
+    ];
+    let mut out = Vec::new();
+    for (group, tag, label) in FIELDS {
+        if let Some(f) = exif.get_field(*tag, In::PRIMARY) {
+            let v = f.display_value().with_unit(exif).to_string();
+            let v = v.trim().trim_matches('"').trim().to_string();
+            if !v.is_empty() && v != "0" {
+                out.push(Property {
+                    group,
+                    label,
+                    value: v,
+                });
+            }
+        }
+    }
+    if let Some((lat, lon)) = gps(exif) {
+        let ns = if lat >= 0.0 { "N" } else { "S" };
+        let ew = if lon >= 0.0 { "O" } else { "W" };
+        out.push(Property {
+            group: "GPS",
+            label: "Breitengrad",
+            value: format!("{:.6}° {ns}", lat.abs()),
+        });
+        out.push(Property {
+            group: "GPS",
+            label: "Längengrad",
+            value: format!("{:.6}° {ew}", lon.abs()),
+        });
+    }
+    out
 }
 
 fn jpeg_slice(buf: &[u8], off: u32, len: u32) -> Option<&[u8]> {
@@ -154,4 +252,70 @@ pub fn embedded_jpegs(exif: &Exif) -> Vec<&[u8]> {
     out.sort_by_key(|s| s.len());
     out.dedup_by_key(|s| s.as_ptr());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exif::{experimental::Writer, Field, Rational};
+
+    fn rat(v: &[u32]) -> Value {
+        Value::Rational(v.iter().map(|n| Rational { num: *n, denom: 1 }).collect())
+    }
+
+    #[test]
+    fn gps_and_properties() {
+        let fields = [
+            Field {
+                tag: Tag::GPSLatitudeRef,
+                ifd_num: In::PRIMARY,
+                value: Value::Ascii(vec![b"S".to_vec()]),
+            },
+            Field {
+                tag: Tag::GPSLatitude,
+                ifd_num: In::PRIMARY,
+                value: rat(&[33, 51, 36]),
+            },
+            Field {
+                tag: Tag::GPSLongitudeRef,
+                ifd_num: In::PRIMARY,
+                value: Value::Ascii(vec![b"E".to_vec()]),
+            },
+            Field {
+                tag: Tag::GPSLongitude,
+                ifd_num: In::PRIMARY,
+                value: rat(&[151, 12, 36]),
+            },
+            Field {
+                tag: Tag::Model,
+                ifd_num: In::PRIMARY,
+                value: Value::Ascii(vec![b"ILCE-7M3".to_vec()]),
+            },
+            Field {
+                tag: Tag::LensModel,
+                ifd_num: In::PRIMARY,
+                value: Value::Ascii(vec![b"FE 24-70mm F2.8 GM".to_vec()]),
+            },
+        ];
+        let mut w = Writer::new();
+        for f in &fields {
+            w.push_field(f);
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        w.write(&mut buf, false).unwrap();
+        let exif = Reader::new().read_raw(buf.into_inner()).unwrap();
+
+        let (lat, lon) = gps(&exif).unwrap();
+        assert!((lat + 33.86).abs() < 1e-6, "{lat}");
+        assert!((lon - 151.21).abs() < 1e-6, "{lon}");
+        let info = info_from_exif(&exif);
+        assert_eq!(info.lens.as_deref(), Some("FE 24-70mm F2.8 GM"));
+        assert_eq!(info.gps, Some((lat, lon)));
+
+        let props = properties(&exif);
+        let get = |l: &str| props.iter().find(|p| p.label == l).map(|p| p.value.clone());
+        assert_eq!(get("Modell").as_deref(), Some("ILCE-7M3"));
+        assert_eq!(get("Breitengrad").as_deref(), Some("33.860000° S"));
+        assert_eq!(get("Längengrad").as_deref(), Some("151.210000° O"));
+    }
 }

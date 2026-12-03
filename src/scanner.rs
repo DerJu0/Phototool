@@ -212,6 +212,7 @@ pub fn analyze(path: &str, size: u64, mtime: i64) -> NewPhoto {
         date_exif,
         camera: info.camera,
         lens: info.lens,
+        gps: info.gps,
         width,
         height,
         orientation: info.orientation,
