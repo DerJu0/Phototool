@@ -318,8 +318,6 @@ struct App {
     viewport_h: f32,
     pending_scroll: Option<f32>,
     auto_advance: bool,
-    /// Zuweisung kam per Tastenkürzel – nur dann springt „Nach Zuweisung weiter“
-    key_assign: bool,
     show_inspector: bool,
     show_help: bool,
     theme: ThemeChoice,
@@ -441,7 +439,6 @@ impl App {
             viewport_h: 600.0,
             pending_scroll: None,
             auto_advance,
-            key_assign: false,
             show_inspector,
             show_help: false,
             theme,
@@ -1052,6 +1049,7 @@ impl App {
                 "{label} → {} Foto(s)",
                 fmt_count(targets.len() as u64)
             ));
+            self.after_assign(targets.len());
         }
     }
 
@@ -1077,14 +1075,15 @@ impl App {
                 self.sub_label(tag),
                 fmt_count(targets.len() as u64)
             );
+            self.after_assign(targets.len());
         }
     }
 
-    /// Springt zum nächsten Foto, wenn per Tastatur zugewiesen wurde. Klicks im
-    /// Info-Bereich oder in Menüs bleiben beim aktuellen Foto.
+    /// Springt nach einer Zuordnung (Kategorie, Unterkategorie, Sterne, Farbe – per
+    /// Klick oder Taste) zum nächsten Foto und wählt es aus, falls unter ⚙ eingeschaltet.
+    /// Gilt nur, wenn genau ein Foto bearbeitet wurde.
     fn after_assign(&mut self, n: usize) {
-        let by_key = std::mem::take(&mut self.key_assign);
-        if self.auto_advance && by_key && n == 1 {
+        if self.auto_advance && n == 1 {
             if let Some(c) = self.cursor {
                 if c + 1 < self.ids.len() {
                     self.set_cursor(c + 1, false);
@@ -1494,7 +1493,6 @@ impl App {
         };
         if let (Some(d), true) = (digit, m.command && !m.shift) {
             if d <= 5 {
-                self.key_assign = true;
                 self.deferred.push(Action::SetRating(d));
             }
             return;
@@ -1517,7 +1515,6 @@ impl App {
             return;
         }
         if let Some(d) = digit {
-            self.key_assign = true;
             if d == 0 {
                 self.clear_categories();
             } else if let Some(c) = self.categories.iter().find(|c| c.hotkey == Some(d)) {
@@ -1927,6 +1924,9 @@ impl App {
                         .unwrap_or("keine");
                     self.status =
                         format!("{} Foto(s): Farbe {name}", fmt_count(targets.len() as u64));
+                    if self.compare.is_none() {
+                        self.after_assign(targets.len());
+                    }
                 }
             }
             Action::OpenCompare => self.open_compare(),
@@ -2218,8 +2218,6 @@ impl eframe::App for App {
         for a in actions {
             self.run_action(a);
         }
-        // Nicht verbrauchtes Tastatur-Flag darf keinen späteren Klick beeinflussen
-        self.key_assign = false;
         self.dialogs(ctx);
         self.props_window(ctx);
         self.stats_window(ctx);

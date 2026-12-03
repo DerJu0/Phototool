@@ -135,14 +135,14 @@ impl App {
                             let mut aa = self.auto_advance;
                             if ui
                                 .checkbox(&mut aa, "Automatisch zum nächsten Foto springen")
-                                .on_hover_text("Nach einer Zuweisung per Taste (1–9, 0, Strg+0–5) wird das nächste Foto ausgewählt. Klicks mit der Maus bleiben immer beim aktuellen Foto.")
+                                .on_hover_text("Nach jeder Zuordnung an einem einzelnen Foto (Kategorie, Unterkategorie, Sterne, Farbe – per Klick oder Taste) wird das nächste Foto ausgewählt.")
                                 .changed()
                             {
                                 self.auto_advance = aa;
                                 self.save_setting("auto_advance_v2", if aa { "1" } else { "0" });
                             }
                             ui.label(
-                                RichText::new("   gilt für Tasten 1–9, 0 und Strg+0–5")
+                                RichText::new("   nach Hinzufügen/Entfernen, per Klick oder Taste")
                                     .size(11.0)
                                     .weak(),
                             );
