@@ -319,7 +319,9 @@ cargo clippy --all-targets      # Lints
 cargo fmt                       # Formatierung
 ```
 
-Release-Builds entstehen automatisch per GitHub Actions, wenn ein Tag `v*` gepusht wird.
+Release-Builds entstehen automatisch per GitHub Actions, wenn ein Tag `v*` gepusht wird (oder auf GitHub unter „Releases → Draft a new release“ ein Tag wie `v0.2.0` angelegt wird).
+
+**Versionsnummer:** Sie kommt aus dem Git-Tag, nicht aus `Cargo.toml` – so stimmt die Anzeige im Programm (Werkzeugleiste, `phototool --version`, Dateieigenschaften der .exe) immer mit dem GitHub-Release überein. Release-Builds zeigen genau den Tag (`v0.2.0` → `0.2.0`), lokale Builds den letzten Tag plus Commit (`0.2.0+3.abc1234`), ohne Tag `0.1.0-dev+abc1234`; nicht committete Änderungen werden mit `.geaendert` markiert.
 
 ## Lizenz
 
