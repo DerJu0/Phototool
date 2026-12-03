@@ -894,6 +894,19 @@ impl App {
         });
     }
 
+    /// Eingabefeld „Neuer Tag“ (wie bei den Kategorien).
+    fn side_new_tag(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.add_space(4.0);
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut self.new_tag)
+                .hint_text("➕ Neuer Tag")
+                .desired_width(ui.available_width()),
+        );
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            actions.push(Action::CreateTag);
+        }
+    }
+
     fn side_tags(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         section(ui, "Tags");
         if let Some(Rename::Tag(_, text)) = &mut self.rename {
@@ -915,6 +928,7 @@ impl App {
                 .weak()
                 .size(12.5),
             );
+            self.side_new_tag(ui, actions);
             return;
         }
         let tags = self.tags.clone();
@@ -956,6 +970,7 @@ impl App {
                 });
             }
         });
+        self.side_new_tag(ui, actions);
     }
 
     /// Filter nach Sternen und Farbmarke (setzt Suchbegriffe sterne:/farbe:).

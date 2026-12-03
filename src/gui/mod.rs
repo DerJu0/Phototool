@@ -160,6 +160,7 @@ enum Action {
     AskRemoveRoot(i64),
     Reveal(String),
     CreateCategory,
+    CreateTag,
     SetHotkey(i64, Option<u8>),
     AskExport(ExportSource, ExportMode),
     /// Ausgewählte Fotos in einen Ordner kopieren/verschieben
@@ -274,6 +275,7 @@ struct App {
 
     // Eingaben
     new_category: String,
+    new_tag: String,
     tag_input: String,
     focus_tag: bool,
     rename: Option<Rename>,
@@ -384,6 +386,7 @@ impl App {
             show_help: false,
             theme,
             new_category: String::new(),
+            new_tag: String::new(),
             tag_input: String::new(),
             focus_tag: false,
             rename: None,
@@ -1510,6 +1513,30 @@ impl App {
                     self.new_category.clear();
                     self.refresh_categories();
                     self.notify(format!("Kategorie „{name}“ angelegt"));
+                }
+            }
+            Action::CreateTag => {
+                let name = self
+                    .new_tag
+                    .trim()
+                    .trim_start_matches('#')
+                    .trim()
+                    .to_string();
+                if name.is_empty() {
+                    return;
+                }
+                let exists = matches!(self.db.tag_by_name(&name), Ok(Some(_)));
+                if exists {
+                    self.notify_err(format!("Tag „#{name}“ existiert bereits"));
+                    return;
+                }
+                let r = self.db.get_or_create_tag(&name);
+                if self.report(r).is_some() {
+                    self.new_tag.clear();
+                    self.refresh_tags();
+                    self.notify(format!(
+                        "Tag „#{name}“ angelegt – Rechtsklick darauf → Auswahl taggen"
+                    ));
                 }
             }
             Action::SetHotkey(id, k) => {
