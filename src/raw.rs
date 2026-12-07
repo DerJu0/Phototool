@@ -110,7 +110,20 @@ impl RawIndex {
     /// Liest alle RAW-Dateien in den Ordnern ein (Unterordner eingeschlossen).
     pub fn build(dirs: &[PathBuf]) -> Self {
         let mut idx = RawIndex::default();
-        for dir in dirs {
+        // Ordner, die in einem anderen verknüpften Ordner liegen, nicht doppelt einlesen
+        let low = |p: &PathBuf| PathBuf::from(p.to_string_lossy().to_lowercase());
+        let lows: Vec<PathBuf> = dirs.iter().map(low).collect();
+        let outer: Vec<&PathBuf> =
+            dirs.iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    !lows.iter().enumerate().any(|(j, o)| {
+                        j != *i && lows[*i].starts_with(o) && (lows[*i] != *o || j < *i)
+                    })
+                })
+                .map(|(_, d)| d)
+                .collect();
+        for dir in outer {
             let walker = jwalk::WalkDir::new(dir)
                 .skip_hidden(false)
                 .follow_links(false)
@@ -152,6 +165,12 @@ impl RawIndex {
     /// Passende RAW-Datei zu einem Foto. Ist das Foto selbst eine RAW-Datei,
     /// wird es selbst geliefert.
     pub fn find(&self, photo: &Path) -> Option<PathBuf> {
+        self.find_preferring(photo, &[])
+    }
+
+    /// Wie [`find`](Self::find), aber Treffer in `prefer` (den RAW-Ordnern, die
+    /// dem Bibliotheksordner des Fotos zugeordnet sind) haben Vorrang.
+    pub fn find_preferring(&self, photo: &Path, prefer: &[PathBuf]) -> Option<PathBuf> {
         if is_raw(photo) {
             return Some(photo.to_path_buf());
         }
@@ -165,9 +184,13 @@ impl RawIndex {
             }
             // 2. In den verknüpften RAW-Ordnern
             if let Some(list) = self.by_stem.get(&cand.to_lowercase()) {
+                let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+                let prefer: Vec<PathBuf> = prefer.iter().map(|d| low(d)).collect();
+                let preferred = |p: &PathBuf| prefer.iter().any(|d| low(p).starts_with(d));
                 let best = list.iter().max_by(|a, b| {
-                    dir_affinity(photo, a)
-                        .cmp(&dir_affinity(photo, b))
+                    preferred(a)
+                        .cmp(&preferred(b))
+                        .then_with(|| dir_affinity(photo, a).cmp(&dir_affinity(photo, b)))
                         // gleich gut: kürzerer Pfad, dann alphabetisch (stabil)
                         .then_with(|| b.as_os_str().len().cmp(&a.as_os_str().len()))
                         .then_with(|| b.cmp(a))
@@ -240,20 +263,63 @@ pub fn open(raw: &Path, editor: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Liste der RAW-Ordner ⇄ gespeicherte Einstellung (eine Zeile je Ordner).
-pub fn parse_dirs(s: &str) -> Vec<PathBuf> {
+/// Verknüpfter RAW-Ordner – gehört zu einem Bibliotheksordner (`root`)
+/// oder gilt für alle (`None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawLink {
+    pub root: Option<i64>,
+    pub dir: PathBuf,
+}
+
+/// Gespeicherte Einstellung → Verknüpfungen. Eine Zeile je Ordner:
+/// `<Ordner-ID>\t<Pfad>` oder nur `<Pfad>` (für alle Ordner).
+pub fn parse_links(s: &str) -> Vec<RawLink> {
     s.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(PathBuf::from)
+        .map(|l| match l.split_once('\t') {
+            Some((id, p)) if id.parse::<i64>().is_ok() => RawLink {
+                root: id.parse().ok(),
+                dir: PathBuf::from(p),
+            },
+            _ => RawLink {
+                root: None,
+                dir: PathBuf::from(l),
+            },
+        })
         .collect()
 }
 
-pub fn join_dirs(dirs: &[PathBuf]) -> String {
-    dirs.iter()
-        .map(|d| d.to_string_lossy().to_string())
+pub fn join_links(links: &[RawLink]) -> String {
+    links
+        .iter()
+        .map(|l| match l.root {
+            Some(r) => format!("{r}\t{}", l.dir.display()),
+            None => l.dir.display().to_string(),
+        })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Alle verknüpften Ordner (ohne Doppelte) – zum Einlesen.
+pub fn link_dirs(links: &[RawLink]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for l in links {
+        let k = l.dir.to_string_lossy().to_lowercase();
+        if !out.iter().any(|d| d.to_string_lossy().to_lowercase() == k) {
+            out.push(l.dir.clone());
+        }
+    }
+    out
+}
+
+/// Die RAW-Ordner, die einem Bibliotheksordner zugeordnet sind.
+pub fn dirs_for_root(links: &[RawLink], root: i64) -> Vec<PathBuf> {
+    links
+        .iter()
+        .filter(|l| l.root == Some(root))
+        .map(|l| l.dir.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -307,6 +373,11 @@ mod tests {
 
         let idx = RawIndex::build(&[tmp.join("raw")]);
         assert_eq!(idx.len(), 3);
+        // Verschachtelte oder doppelte Ordner zählen nicht doppelt
+        assert_eq!(
+            RawIndex::build(&[raw_a.clone(), tmp.join("raw"), tmp.join("RAW")]).len(),
+            3
+        );
         // Passende Ordnerstruktur gewinnt
         assert_eq!(idx.find(&jpg), Some(a.clone()));
         // Exportname → Original
@@ -317,10 +388,31 @@ mod tests {
         // RAW selbst
         assert_eq!(idx.find(&a), Some(a.clone()));
 
+        // Dem Bibliotheksordner zugeordneter RAW-Ordner hat Vorrang
         assert_eq!(
-            parse_dirs(&join_dirs(&[tmp.clone(), a.clone()])),
-            vec![tmp.clone(), a]
+            idx.find_preferring(&jpg, &[tmp.join("raw").join("2024")]),
+            Some(raw_b.join("img_1.nef"))
         );
+
+        let links = vec![
+            RawLink {
+                root: Some(3),
+                dir: tmp.join("raw"),
+            },
+            RawLink {
+                root: None,
+                dir: raw_a.clone(),
+            },
+            RawLink {
+                root: Some(5),
+                dir: tmp.join("RAW"),
+            },
+        ];
+        assert_eq!(parse_links(&join_links(&links)), links);
+        assert_eq!(link_dirs(&links).len(), 2); // RAW = raw (doppelt)
+        assert_eq!(dirs_for_root(&links, 3), vec![tmp.join("raw")]);
+        // Alte Einstellung (nur Pfade) bleibt lesbar
+        assert_eq!(parse_links("D:\\RAW")[0].root, None);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

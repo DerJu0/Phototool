@@ -1,14 +1,19 @@
 //! RAW-Ordner verknüpfen und die RAW-Datei zu einem Foto zum Bearbeiten öffnen.
+//!
+//! RAW-Ordner werden meist einem Bibliotheksordner zugeordnet (Rechtsklick auf
+//! den Ordner in der Seitenleiste). Ihre RAW-Dateien haben für Fotos aus diesem
+//! Ordner Vorrang; gefunden wird aber in allen verknüpften Ordnern.
 
+use super::views::root_label;
 use super::*;
 use eframe::egui::RichText;
-use phototool::raw::{self, RawIndex};
+use phototool::raw::{self, RawIndex, RawLink};
 use std::path::Path;
 
 /// Einstellungen und Index der RAW-Ordner.
 pub struct RawState {
-    /// Verknüpfte RAW-Ordner
-    pub dirs: Vec<PathBuf>,
+    /// Verknüpfte RAW-Ordner (je Bibliotheksordner oder für alle)
+    pub links: Vec<RawLink>,
     /// Bearbeitungsprogramm (None = Standardprogramm des Systems)
     pub editor: Option<PathBuf>,
     index: Arc<RawIndex>,
@@ -18,12 +23,18 @@ pub struct RawState {
     /// Zwischenspeicher: Foto-ID → gefundene RAW-Datei
     lookup: RefCell<HashMap<i64, Option<PathBuf>>>,
     pub window: bool,
+    /// Ergebnis des nächsten Einlesens melden (vom Nutzer ausgelöst, nicht beim Start)
+    announce: bool,
+    /// Für Neuzeichnen nach dem Einlesen im Hintergrund
+    ctx: egui::Context,
 }
 
 impl RawState {
-    pub fn load(db: &Db) -> Self {
+    pub fn load(db: &Db, ctx: &egui::Context) -> Self {
         Self {
-            dirs: raw::parse_dirs(&db.setting("raw_dirs").unwrap_or_default()),
+            ctx: ctx.clone(),
+            announce: false,
+            links: raw::parse_links(&db.setting("raw_dirs").unwrap_or_default()),
             editor: db
                 .setting("raw_editor")
                 .filter(|s| !s.trim().is_empty())
@@ -46,18 +57,18 @@ impl RawState {
     }
 
     /// Liest die RAW-Ordner im Hintergrund (neu) ein.
-    pub fn reindex(&mut self, ctx: &egui::Context) {
+    pub fn reindex(&mut self) {
         if self.job.is_some() {
             self.again = true;
             return;
         }
-        if self.dirs.is_empty() {
+        if self.links.is_empty() {
             self.index = Arc::new(RawIndex::default());
             self.forget();
             return;
         }
-        let dirs = self.dirs.clone();
-        let ctx = ctx.clone();
+        let dirs = raw::link_dirs(&self.links);
+        let ctx = self.ctx.clone();
         self.job = Some(std::thread::spawn(move || {
             let idx = RawIndex::build(&dirs);
             ctx.request_repaint();
@@ -66,13 +77,13 @@ impl RawState {
     }
 
     /// Fertigen Index übernehmen. Liefert die Anzahl, wenn gerade fertig geworden.
-    pub fn poll(&mut self, ctx: &egui::Context) -> Option<usize> {
+    pub fn poll(&mut self) -> Option<usize> {
         if !self.job.as_ref().is_some_and(|h| h.is_finished()) {
             return None;
         }
         let idx = self.job.take()?.join().ok()?;
         if std::mem::take(&mut self.again) {
-            self.reindex(ctx);
+            self.reindex();
             return None;
         }
         let n = idx.len();
@@ -82,19 +93,30 @@ impl RawState {
     }
 
     /// RAW-Datei zu einem Foto (zwischengespeichert).
-    pub fn find(&self, id: i64, path: &str) -> Option<PathBuf> {
-        if let Some(r) = self.lookup.borrow().get(&id) {
+    pub fn find(&self, m: &Photo) -> Option<PathBuf> {
+        if let Some(r) = self.lookup.borrow().get(&m.id) {
             return r.clone();
         }
-        let r = self.index.find(Path::new(path));
-        self.lookup.borrow_mut().insert(id, r.clone());
+        let prefer = raw::dirs_for_root(&self.links, m.root_id);
+        let r = self.index.find_preferring(Path::new(&m.path), &prefer);
+        self.lookup.borrow_mut().insert(m.id, r.clone());
         r
+    }
+
+    /// Verknüpfungen eines Bibliotheksordners: (Index in `links`, Ordner).
+    pub fn for_root(&self, root: i64) -> Vec<(usize, PathBuf)> {
+        self.links
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.root == Some(root))
+            .map(|(i, l)| (i, l.dir.clone()))
+            .collect()
     }
 }
 
 impl App {
     fn save_raw_settings(&mut self) {
-        let dirs = raw::join_dirs(&self.raw.dirs);
+        let dirs = raw::join_links(&self.raw.links);
         self.save_setting("raw_dirs", &dirs);
         let ed = self
             .raw
@@ -105,9 +127,74 @@ impl App {
         self.save_setting("raw_editor", &ed);
     }
 
-    pub(super) fn poll_raw_index(&mut self, ctx: &egui::Context) {
-        if let Some(n) = self.raw.poll(ctx) {
-            if self.raw.window {
+    /// Ordner wählen und als RAW-Ordner verknüpfen – für einen Bibliotheksordner
+    /// (`root`) oder für alle.
+    pub(super) fn link_raw_dir(&mut self, root: Option<i64>) {
+        let root_path = root.and_then(|r| {
+            self.roots
+                .iter()
+                .find(|x| x.id == r)
+                .map(|x| x.path.clone())
+        });
+        let mut dlg = rfd::FileDialog::new().set_title(match &root_path {
+            Some(p) => format!("RAW-Ordner für „{}“ wählen", root_label(p)),
+            None => "RAW-Ordner verknüpfen".to_string(),
+        });
+        // Startpunkt: neben dem Bibliotheksordner (RAWs liegen oft parallel)
+        if let Some(parent) = root_path.as_deref().and_then(|p| Path::new(p).parent()) {
+            dlg = dlg.set_directory(parent);
+        }
+        let Some(d) = dlg.pick_folder() else { return };
+        let key = |p: &Path| p.to_string_lossy().to_lowercase();
+        if self
+            .raw
+            .links
+            .iter()
+            .any(|l| l.root == root && key(&l.dir) == key(&d))
+        {
+            self.notify("Dieser RAW-Ordner ist bereits verknüpft");
+            return;
+        }
+        let name = d
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| d.display().to_string());
+        self.raw.links.push(RawLink { root, dir: d });
+        self.save_raw_settings();
+        self.raw.announce = true;
+        self.raw.reindex();
+        self.notify(match &root_path {
+            Some(p) => format!(
+                "RAW-Ordner „{name}“ mit „{}“ verknüpft – wird eingelesen …",
+                root_label(p)
+            ),
+            None => format!("RAW-Ordner „{name}“ verknüpft – wird eingelesen …"),
+        });
+    }
+
+    /// Bibliotheksordner entfernt: seine RAW-Verknüpfungen gleich mit.
+    pub(super) fn drop_raw_links_of(&mut self, root: i64) {
+        let before = self.raw.links.len();
+        self.raw.links.retain(|l| l.root != Some(root));
+        if self.raw.links.len() != before {
+            self.save_raw_settings();
+            self.raw.reindex();
+        }
+    }
+
+    /// Verknüpfung lösen (Index in `links`).
+    pub(super) fn unlink_raw_dir(&mut self, index: usize) {
+        if index < self.raw.links.len() {
+            let l = self.raw.links.remove(index);
+            self.save_raw_settings();
+            self.raw.reindex();
+            self.notify(format!("Verknüpfung mit {} gelöst", l.dir.display()));
+        }
+    }
+
+    pub(super) fn poll_raw_index(&mut self) {
+        if let Some(n) = self.raw.poll() {
+            if std::mem::take(&mut self.raw.announce) {
                 self.notify(format!(
                     "{} RAW-Dateien in den verknüpften Ordnern gefunden",
                     fmt_count(n as u64)
@@ -129,12 +216,12 @@ impl App {
         self.ensure_meta(&targets);
         let found: Vec<PathBuf> = targets
             .iter()
-            .filter_map(|id| self.meta.get(id).map(|m| (m.id, m.path.clone())))
-            .filter_map(|(id, p)| self.raw.find(id, &p))
+            .filter_map(|id| self.meta.get(id))
+            .filter_map(|m| self.raw.find(m))
             .collect();
         if found.is_empty() {
-            self.notify_err(if self.raw.dirs.is_empty() {
-                "Keine RAW-Datei gefunden – RAW-Ordner unter ⚙ > „RAW-Dateien …“ verknüpfen"
+            self.notify_err(if self.raw.links.is_empty() {
+                "Keine RAW-Datei gefunden – Rechtsklick auf den Ordner in der Seitenleiste > „RAW-Ordner verknüpfen …“"
             } else {
                 "Keine RAW-Datei mit demselben Namen gefunden"
             });
@@ -169,7 +256,7 @@ impl App {
 
     /// Zeile „RAW“ im Info-Bereich (ein Foto).
     pub(super) fn raw_row(&self, ui: &mut egui::Ui, m: &Photo, actions: &mut Vec<Action>) {
-        let found = self.raw.find(m.id, &m.path);
+        let found = self.raw.find(m);
         let is_self = found.as_deref() == Some(Path::new(&m.path));
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| match &found {
@@ -206,18 +293,18 @@ impl App {
                 ui.label(RichText::new("RAW").monospace().size(10.5).weak());
                 let text = if self.raw.indexing() {
                     "RAW-Ordner werden eingelesen …"
-                } else if self.raw.dirs.is_empty() {
-                    "keine RAW-Datei daneben"
+                } else if self.raw.for_root(m.root_id).is_empty() {
+                    "kein RAW-Ordner verknüpft"
                 } else {
                     "keine passende RAW-Datei"
                 };
                 ui.label(RichText::new(text).weak().size(12.0));
                 if ui
-                    .small_button("⚙")
-                    .on_hover_text("RAW-Ordner verknüpfen")
+                    .small_button("➕")
+                    .on_hover_text("RAW-Ordner für diesen Bibliotheksordner verknüpfen")
                     .clicked()
                 {
-                    actions.push(Action::OpenRawWindow);
+                    actions.push(Action::LinkRaw(Some(m.root_id)));
                 }
             }
         });
@@ -261,35 +348,60 @@ impl App {
                     .weak(),
                 );
                 theme::section(ui, "RAW-Ordner");
-                if self.raw.dirs.is_empty() {
+                if self.raw.links.is_empty() {
                     ui.label(RichText::new("Noch kein Ordner verknüpft.").weak());
                 }
-                for (i, d) in self.raw.dirs.iter().enumerate() {
+                for (i, l) in self.raw.links.iter().enumerate() {
+                    let d = &l.dir;
+                    let for_root = match l.root {
+                        Some(r) => self
+                            .roots
+                            .iter()
+                            .find(|x| x.id == r)
+                            .map(|x| format!("FÜR {}", root_label(&x.path).to_uppercase()))
+                            .unwrap_or_else(|| "ORDNER ENTFERNT".into()),
+                        None => "FÜR ALLE ORDNER".into(),
+                    };
                     ui.horizontal(|ui| {
-                        if ui.small_button("✖").on_hover_text("Verknüpfung entfernen").clicked() {
+                        if ui.small_button("✖").on_hover_text("Verknüpfung lösen").clicked() {
                             remove = Some(i);
                         }
-                        let col = if d.is_dir() {
-                            ui.visuals().text_color()
-                        } else {
-                            ui.visuals().error_fg_color
-                        };
-                        let resp = ui.add(
-                            egui::Label::new(
-                                RichText::new(d.display().to_string()).monospace().color(col),
-                            )
-                            .wrap(),
-                        );
-                        if !d.is_dir() {
-                            resp.on_hover_text("Ordner nicht erreichbar (Laufwerk getrennt?)");
-                        }
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(for_root).monospace().size(10.5).weak());
+                            let col = if d.is_dir() {
+                                ui.visuals().text_color()
+                            } else {
+                                ui.visuals().error_fg_color
+                            };
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(d.display().to_string()).monospace().color(col),
+                                )
+                                .wrap(),
+                            );
+                            if !d.is_dir() {
+                                resp.on_hover_text("Ordner nicht erreichbar (Laufwerk getrennt?)");
+                            }
+                        });
                     });
                 }
+                ui.label(
+                    RichText::new(
+                        "Tipp: Rechtsklick auf einen Ordner in der Seitenleiste > „RAW-Ordner verknüpfen …“ \
+                         ordnet den RAW-Ordner genau diesem Ordner zu.",
+                    )
+                    .size(11.5)
+                    .weak(),
+                );
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("➕ Ordner verknüpfen …").clicked() {
+                    if ui
+                        .button("➕ Ordner für alle verknüpfen …")
+                        .on_hover_text("RAW-Ordner, der für Fotos aus allen Bibliotheksordnern durchsucht wird")
+                        .clicked()
+                    {
                         todo = Some("add");
                     }
-                    if !self.raw.dirs.is_empty()
+                    if !self.raw.links.is_empty()
                         && ui
                             .add_enabled(!indexing, egui::Button::new("⟳ Neu einlesen"))
                             .on_hover_text("Nach neuen RAW-Dateien suchen")
@@ -301,7 +413,7 @@ impl App {
                 ui.label(
                     RichText::new(if indexing {
                         "Wird eingelesen …".to_string()
-                    } else if self.raw.dirs.is_empty() {
+                    } else if self.raw.links.is_empty() {
                         "RAW-Dateien direkt neben den Fotos werden trotzdem gefunden.".to_string()
                     } else {
                         format!("{} RAW-Dateien gefunden", fmt_count(count as u64))
@@ -338,27 +450,14 @@ impl App {
             self.raw.window = false;
         }
         if let Some(i) = remove {
-            self.raw.dirs.remove(i);
-            self.save_raw_settings();
-            self.raw.reindex(ctx);
+            self.unlink_raw_dir(i);
         }
         match todo {
-            Some("add") => {
-                if let Some(d) = rfd::FileDialog::new()
-                    .set_title("RAW-Ordner verknüpfen")
-                    .pick_folder()
-                {
-                    let key = |p: &Path| p.to_string_lossy().to_lowercase();
-                    if self.raw.dirs.iter().any(|x| key(x) == key(&d)) {
-                        self.notify("Dieser Ordner ist bereits verknüpft");
-                    } else {
-                        self.raw.dirs.push(d);
-                        self.save_raw_settings();
-                        self.raw.reindex(ctx);
-                    }
-                }
+            Some("add") => self.link_raw_dir(None),
+            Some("reindex") => {
+                self.raw.announce = true;
+                self.raw.reindex();
             }
-            Some("reindex") => self.raw.reindex(ctx),
             Some("editor") => {
                 let mut dlg =
                     rfd::FileDialog::new().set_title("Programm zum Bearbeiten von RAW-Dateien");

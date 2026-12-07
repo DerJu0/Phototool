@@ -113,10 +113,10 @@ impl App {
                     self.deferred.push(Action::OpenExternal(m.path.clone()));
                     ui.close_menu();
                 }
-                let raw = self.raw.find(m.id, &m.path);
+                let raw = self.raw.find(m);
                 let hover = match &raw {
                     Some(p) => p.display().to_string(),
-                    None => "Keine RAW-Datei mit demselben Namen gefunden – RAW-Ordner unter ⚙ > „RAW-Dateien …“ verknüpfen".into(),
+                    None => "Keine RAW-Datei mit demselben Namen gefunden – Rechtsklick auf den Ordner in der Seitenleiste > „RAW-Ordner verknüpfen …“".into(),
                 };
                 if ui
                     .add_enabled(

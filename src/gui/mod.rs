@@ -204,6 +204,10 @@ enum Action {
     OpenRaw,
     /// Fenster „RAW-Dateien“ öffnen
     OpenRawWindow,
+    /// RAW-Ordner wählen und verknüpfen (für einen Bibliotheksordner oder alle)
+    LinkRaw(Option<i64>),
+    /// Verknüpfung eines RAW-Ordners lösen (Index)
+    UnlinkRaw(usize),
     ToggleYear(i32),
     ToggleRoot(i64),
     ResetFilters,
@@ -433,7 +437,7 @@ impl App {
             .map(str::to_string)
             .collect();
         let map = map::MapView::new(lib.dir.join("tiles"), cc.egui_ctx.clone());
-        let raw = rawedit::RawState::load(&db);
+        let raw = rawedit::RawState::load(&db, &cc.egui_ctx);
         let sort = match setting("sort").as_deref() {
             Some("desc") => SortOrder::DateDesc,
             Some("name") => SortOrder::Name,
@@ -527,7 +531,7 @@ impl App {
         };
         app.apply_theme(&cc.egui_ctx);
         app.refresh_all(true);
-        app.raw.reindex(&cc.egui_ctx);
+        app.raw.reindex();
         if app.update_check {
             app.start_update_check(&cc.egui_ctx, false);
         }
@@ -2049,6 +2053,8 @@ impl App {
             Action::Hint(text) => self.notify(text),
             Action::OpenRaw => self.open_raw_targets(),
             Action::OpenRawWindow => self.raw.window = true,
+            Action::LinkRaw(root) => self.link_raw_dir(root),
+            Action::UnlinkRaw(i) => self.unlink_raw_dir(i),
             Action::OpenDataWindow => {
                 if self.data_win.is_none() {
                     self.data_win = Some(data::DataWindow::new(&self.lib));
@@ -2175,6 +2181,7 @@ impl App {
                     if self.filter.root == Some(id) {
                         self.filter.root = None;
                     }
+                    self.drop_raw_links_of(id);
                     self.meta.clear();
                     self.refresh_all(false);
                 }
@@ -2324,7 +2331,7 @@ impl eframe::App for App {
         }
         self.handle_keys(ctx);
         self.poll_update_check();
-        self.poll_raw_index(ctx);
+        self.poll_raw_index();
         if self.accent_unsaved && !ctx.input(|i| i.pointer.any_down()) {
             self.accent_unsaved = false;
             self.save_setting("accent", &theme::accent_hex(theme::accent()));

@@ -129,7 +129,7 @@ Fotos ohne GPS-Daten (oder mit falschen) lassen sich selbst verorten:
 
 Wer RAW + JPG fotografiert oder die RAWs getrennt aufbewahrt, kann über das JPG/PNG direkt die zugehörige RAW-Datei zum Bearbeiten öffnen.
 
-* **RAW-Ordner verknüpfen:** ⚙ → **„📷 RAW-Dateien …“** → „Ordner verknüpfen …“ (mehrere möglich, Unterordner werden mit durchsucht). RAW-Dateien **direkt neben dem Foto** werden auch ohne Verknüpfung gefunden.
+* **RAW-Ordner verknüpfen:** In der Seitenleiste unter **ORDNER** Rechtsklick auf den Bibliotheksordner → **„📷 RAW-Ordner verknüpfen …“** (mehrere möglich, Unterordner werden mit durchsucht). Verknüpfte RAW-Ordner erscheinen im selben Menü als „📷 RAW: Name“ (Im Explorer öffnen, Verknüpfung lösen) und im Tooltip des Ordners. RAW-Dateien aus dem zugeordneten Ordner haben für dessen Fotos Vorrang. Einen RAW-Ordner für **alle** Bibliotheksordner gibt es unter ⚙ → **„📷 RAW-Dateien …“**; dort stehen auch alle Verknüpfungen auf einen Blick. RAW-Dateien **direkt neben dem Foto** werden auch ohne Verknüpfung gefunden.
 * **Zuordnung:** gleicher Dateiname, beliebige RAW-Endung (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG …), Groß-/Kleinschreibung egal. Exportnamen wie `IMG_1234-bearbeitet.jpg`, `IMG_1234-Edit.jpg`, `IMG_1234 (2).jpg` oder `IMG_1234-2.jpg` werden dem Original `IMG_1234` zugeordnet. Gibt es den Namen mehrfach, gewinnt die RAW-Datei, deren Ordnerstruktur am besten passt (`Fotos\2025\Urlaub\IMG_1.jpg` ↔ `RAW\2025\Urlaub\IMG_1.CR3`).
 * **Öffnen:** Taste **`E`**, Rechtsklick → „📷 RAW bearbeiten“ oder der gelbe Knopf **RAW BEARBEITEN** im Info-Bereich (dort stehen auch Dateiname und ein Knopf „Im Explorer zeigen“). Mit Mehrfachauswahl öffnet `E` bis zu 20 RAWs auf einmal.
 * **Bearbeitungsprogramm:** Standard ist das in Windows für die RAW-Endung eingestellte Programm. Im selben Fenster lässt sich gezielt ein Programm wählen (z. B. Lightroom Classic, Darktable, RawTherapee, Capture One, Affinity Photo).
@@ -225,7 +225,8 @@ phototool location                               # aktuellen Speicherort anzeige
 phototool location E:\Phototool                  # Bibliothek dorthin kopieren und künftig dort nutzen
 phototool location --reset                       # zurück zum Standardordner
 phototool search "kamera:sony #natur"            # Fotos suchen
-phototool raw --add D:\RAW                       # RAW-Ordner verknüpfen (--remove zum Lösen)
+phototool raw --add D:\RAW --for D:\Fotos       # RAW-Ordner für einen Bibliotheksordner verknüpfen
+phototool raw --add D:\RAW                       # … oder für alle Ordner (--remove zum Lösen)
 phototool raw --editor "C:\Program Files\darktable\bin\darktable.exe"   # Bearbeitungsprogramm ("" = Standard)
 phototool raw "pfad:Urlaub"                      # zu den Treffern die RAW-Dateien anzeigen (--open öffnet sie)
 phototool tag Katze "pfad:Haustiere"            # allen Treffern eine Unterkategorie geben

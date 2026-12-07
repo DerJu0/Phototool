@@ -108,6 +108,9 @@ enum Cmd {
         /// RAW-Ordner verknüpfen
         #[arg(long)]
         add: Option<PathBuf>,
+        /// … für diesen Bibliotheksordner (ohne: für alle Ordner)
+        #[arg(long = "for", requires = "add")]
+        for_: Option<PathBuf>,
         /// Verknüpfung eines RAW-Ordners entfernen
         #[arg(long)]
         remove: Option<PathBuf>,
@@ -388,6 +391,7 @@ fn run() -> Result<()> {
         Cmd::Raw {
             query,
             add,
+            for_,
             remove,
             editor,
             open,
@@ -395,22 +399,50 @@ fn run() -> Result<()> {
         } => {
             use phototool::raw;
             let db = Db::open(&lib.db_path())?;
-            let mut dirs = raw::parse_dirs(&db.setting("raw_dirs").unwrap_or_default());
+            let mut links = raw::parse_links(&db.setting("raw_dirs").unwrap_or_default());
+            let roots = db.roots()?;
+            let root_name = |id: Option<i64>| match id {
+                Some(r) => roots
+                    .iter()
+                    .find(|x| x.id == r)
+                    .map(|x| x.path.clone())
+                    .unwrap_or_else(|| "(entfernter Ordner)".into()),
+                None => "alle Ordner".into(),
+            };
+            let for_root = match &for_ {
+                Some(f) => {
+                    let f = std::path::absolute(f)?.to_string_lossy().to_string();
+                    match roots.iter().find(|r| {
+                        phototool::db::path_within(&f, &r.path)
+                            && phototool::db::path_within(&r.path, &f)
+                    }) {
+                        Some(r) => Some(r.id),
+                        None => bail!("{f} ist kein Bibliotheksordner (siehe `phototool stats`)"),
+                    }
+                }
+                None => None,
+            };
             let key = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
             if let Some(d) = add {
                 let d = std::path::absolute(&d)?;
                 if !d.is_dir() {
                     bail!("Ordner {} gibt es nicht", d.display());
                 }
-                if !dirs.iter().any(|x| key(x) == key(&d)) {
-                    dirs.push(d);
+                if !links
+                    .iter()
+                    .any(|l| l.root == for_root && key(&l.dir) == key(&d))
+                {
+                    links.push(raw::RawLink {
+                        root: for_root,
+                        dir: d,
+                    });
                 }
             }
             if let Some(d) = remove {
                 let d = std::path::absolute(&d)?;
-                dirs.retain(|x| key(x) != key(&d));
+                links.retain(|l| key(&l.dir) != key(&d));
             }
-            db.set_setting("raw_dirs", &raw::join_dirs(&dirs))?;
+            db.set_setting("raw_dirs", &raw::join_links(&links))?;
             if let Some(e) = &editor {
                 db.set_setting("raw_editor", e.trim())?;
             }
@@ -420,13 +452,13 @@ fn run() -> Result<()> {
                 .map(PathBuf::from);
             let Some(query) = query else {
                 println!("RAW-Ordner:");
-                if dirs.is_empty() {
+                if links.is_empty() {
                     println!(
                         "  (keine – RAW-Dateien direkt neben den Fotos werden trotzdem gefunden)"
                     );
                 }
-                for d in &dirs {
-                    println!("  {}", d.display());
+                for l in &links {
+                    println!("  {}  (für {})", l.dir.display(), root_name(l.root));
                 }
                 println!(
                     "Bearbeiten mit: {}",
@@ -437,14 +469,15 @@ fn run() -> Result<()> {
                 );
                 return Ok(());
             };
-            let idx = raw::RawIndex::build(&dirs);
+            let idx = raw::RawIndex::build(&raw::link_dirs(&links));
             let ids = db.query_ids(&Filter {
                 query,
                 ..Default::default()
             })?;
             let mut found = 0;
             for p in db.get_photos(&ids[..ids.len().min(limit)])? {
-                match idx.find(std::path::Path::new(&p.path)) {
+                let prefer = raw::dirs_for_root(&links, p.root_id);
+                match idx.find_preferring(std::path::Path::new(&p.path), &prefer) {
                     Some(r) => {
                         found += 1;
                         println!("{}  →  {}", p.path, r.display());

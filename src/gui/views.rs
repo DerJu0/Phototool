@@ -75,7 +75,7 @@ pub(super) const SIDE_SECTIONS: [(&str, &str); 7] = [
     ("years", "Jahre"),
 ];
 
-fn root_label(path: &str) -> String {
+pub(super) fn root_label(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -1475,11 +1475,15 @@ impl App {
             if resp.clicked() {
                 actions.push(Action::ToggleRoot(r.id));
             }
-            let tip = match (&r.last_scan, reachable) {
+            let raw_links = self.raw.for_root(r.id);
+            let mut tip = match (&r.last_scan, reachable) {
                 (_, false) => format!("{}\nNicht erreichbar – Laufwerk getrennt?", r.path),
                 (Some(s), _) => format!("{}\nZuletzt gescannt: {s} (UTC)", r.path),
                 (None, _) => format!("{}\nNoch nie gescannt", r.path),
             };
+            for (_, d) in &raw_links {
+                tip.push_str(&format!("\nRAW-Ordner: {}", d.display()));
+            }
             resp.on_hover_text(tip).context_menu(|ui| {
                 if ui
                     .add_enabled(!scanning, egui::Button::new("🔄 Neu scannen"))
@@ -1490,6 +1494,40 @@ impl App {
                 }
                 if ui.button("📂 Im Explorer öffnen").clicked() {
                     actions.push(Action::Reveal(r.path.clone()));
+                    ui.close_menu();
+                }
+                ui.separator();
+                // RAW-Ordner dieses Bibliotheksordners
+                for (i, d) in &raw_links {
+                    let name = d
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| d.display().to_string());
+                    ui.menu_button(format!("📷 RAW: {name}"), |ui| {
+                        ui.label(RichText::new(d.display().to_string()).monospace().size(11.0).weak());
+                        if ui.button("📂 Im Explorer öffnen").clicked() {
+                            actions.push(Action::Reveal(d.to_string_lossy().to_string()));
+                            ui.close_menu();
+                        }
+                        if ui.button("✖ Verknüpfung lösen").clicked() {
+                            actions.push(Action::UnlinkRaw(*i));
+                            ui.close_menu();
+                        }
+                    });
+                }
+                if ui
+                    .button(if raw_links.is_empty() {
+                        "📷 RAW-Ordner verknüpfen …"
+                    } else {
+                        "📷 Weiteren RAW-Ordner verknüpfen …"
+                    })
+                    .on_hover_text(
+                        "Ordner mit den RAW-Dateien zu diesen Fotos wählen.\n\
+                         Dann öffnet Taste E bzw. „RAW bearbeiten“ zum JPG/PNG die passende RAW-Datei.",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::LinkRaw(Some(r.id)));
                     ui.close_menu();
                 }
                 ui.separator();
