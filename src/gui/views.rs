@@ -65,8 +65,10 @@ fn rename_field(ui: &mut egui::Ui, text: &mut String, focus: &mut bool, actions:
     }
 }
 
-/// Ausblendbare Bereiche der Seitenleiste in Anzeigereihenfolge: (Schlüssel, Name).
-pub(super) const SIDE_SECTIONS: [(&str, &str); 7] = [
+/// Bereiche der Seitenleiste in Standard-Reihenfolge: (Schlüssel, Name).
+/// Reihenfolge und Sichtbarkeit legt der Nutzer fest; „Bibliothek“ bleibt immer sichtbar.
+pub(super) const SIDE_SECTIONS: [(&str, &str); 8] = [
+    ("library", "Bibliothek"),
     ("categories", "Kategorien"),
     ("rating", "Bewertung (Sterne & Farben)"),
     ("format", "Format (Quer/Hoch)"),
@@ -75,6 +77,64 @@ pub(super) const SIDE_SECTIONS: [(&str, &str); 7] = [
     ("roots", "Ordner"),
     ("years", "Jahre"),
 ];
+
+/// Gespeicherte Reihenfolge („roots,categories,…“) bereinigen: Unbekanntes und
+/// Doppeltes fällt weg, fehlende (z. B. neu hinzugekommene) Bereiche kommen ans Ende.
+pub(super) fn side_order_from(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for k in s.split(',').map(str::trim) {
+        if SIDE_SECTIONS.iter().any(|(key, _)| *key == k) && !v.iter().any(|x| x == k) {
+            v.push(k.to_string());
+        }
+    }
+    for (key, _) in SIDE_SECTIONS {
+        if !v.iter().any(|x| x == key) {
+            v.push(key.to_string());
+        }
+    }
+    v
+}
+
+fn side_label(key: &str) -> &'static str {
+    SIDE_SECTIONS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, l)| *l)
+        .unwrap_or("")
+}
+
+/// `key` vor `target` einsortieren (`None` = ans Ende).
+pub(super) fn move_before(order: &mut Vec<String>, key: &str, target: Option<&str>) {
+    if target == Some(key) {
+        return;
+    }
+    let Some(from) = order.iter().position(|k| k == key) else {
+        return;
+    };
+    let item = order.remove(from);
+    let at = target
+        .and_then(|t| order.iter().position(|k| k == t))
+        .unwrap_or(order.len());
+    order.insert(at, item);
+}
+
+/// `key` um eine Stelle unter den sichtbaren Bereichen verschieben (−1 = hoch, +1 = runter).
+/// Ausgeblendete Bereiche behalten ihren Platz.
+pub(super) fn move_step(order: &mut [String], visible: &[String], key: &str, delta: isize) {
+    let Some(vi) = visible.iter().position(|k| k == key) else {
+        return;
+    };
+    let ni = vi as isize + delta;
+    if ni < 0 || ni as usize >= visible.len() {
+        return;
+    }
+    let other = &visible[ni as usize];
+    let a = order.iter().position(|k| k == key);
+    let b = order.iter().position(|k| k == other);
+    if let (Some(a), Some(b)) = (a, b) {
+        order.swap(a, b);
+    }
+}
 
 pub(super) fn root_label(path: &str) -> String {
     std::path::Path::new(path)
@@ -868,59 +928,208 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.menu_button("⚙", |ui| self.side_customize(ui))
                             .response
-                            .on_hover_text("Seitenleiste anpassen: Bereiche ein-/ausblenden");
+                            .on_hover_text(
+                                "Seitenleiste anpassen: Bereiche anordnen und ein-/ausblenden",
+                            );
                     });
                 });
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        self.side_library(ui, actions);
-                        for (key, _) in SIDE_SECTIONS {
-                            if self.side_hidden.contains(key) {
-                                continue;
-                            }
-                            match key {
-                                "categories" => self.side_categories(ui, actions),
-                                "rating" => self.side_rating(ui, actions),
-                                "format" => self.side_format(ui, actions),
-                                "places" => self.side_places(ui, actions),
-                                "calendar" => self.side_calendar(ui, actions),
-                                "roots" => self.side_roots(ui, actions),
-                                "years" => self.side_years(ui, actions),
-                                _ => {}
-                            }
-                        }
+                        self.side_sections(ui, actions);
                         ui.add_space(12.0);
                     });
             });
     }
 
-    /// Häkchen je Bereich der Seitenleiste (Bibliothek bleibt immer sichtbar).
-    pub(super) fn side_customize(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(220.0);
-        ui.label(RichText::new("SEITENLEISTE ANZEIGEN").size(11.0).weak());
-        let mut changed = false;
-        for (key, label) in SIDE_SECTIONS {
-            let mut on = !self.side_hidden.contains(key);
-            if ui.checkbox(&mut on, label).changed() {
-                if on {
-                    self.side_hidden.remove(key);
-                } else {
-                    self.side_hidden.insert(key.to_string());
+    /// Bereiche in der gewählten Reihenfolge; Überschriften lassen sich ziehen
+    /// (Reihenfolge ändern) und bieten per Rechtsklick Verschieben/Ausblenden.
+    fn side_sections(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let visible: Vec<String> = self
+            .side_order
+            .iter()
+            .filter(|k| *k == "library" || !self.side_hidden.contains(*k))
+            .cloned()
+            .collect();
+        let n = visible.len();
+        let mut rects: Vec<Rect> = Vec::with_capacity(n);
+        let mut step: Option<(String, isize)> = None;
+        let mut hide: Option<String> = None;
+        for (i, key) in visible.iter().enumerate() {
+            let r = ui
+                .scope(|ui| match key.as_str() {
+                    "library" => self.side_library(ui, actions),
+                    "categories" => self.side_categories(ui, actions),
+                    "rating" => self.side_rating(ui, actions),
+                    "format" => self.side_format(ui, actions),
+                    "places" => self.side_places(ui, actions),
+                    "calendar" => self.side_calendar(ui, actions),
+                    "roots" => self.side_roots(ui, actions),
+                    "years" => self.side_years(ui, actions),
+                    _ => {}
+                })
+                .response;
+            rects.push(r.rect);
+            // Überschrift (theme::section: 14 px Abstand, 16 px Zeile)
+            let head =
+                Rect::from_min_size(r.rect.min + vec2(0.0, 12.0), vec2(r.rect.width(), 20.0));
+            let h = ui
+                .interact(
+                    head,
+                    egui::Id::new(("side_head", key.as_str())),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_text("Ziehen, um den Bereich zu verschieben · Rechtsklick: Optionen");
+            if h.hovered() && self.side_drag.is_none() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if h.drag_started() {
+                self.side_drag = Some(key.clone());
+            }
+            h.context_menu(|ui| {
+                ui.set_min_width(200.0);
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("▲  Nach oben"))
+                    .clicked()
+                {
+                    step = Some((key.clone(), -1));
+                    ui.close_menu();
                 }
-                changed = true;
+                if ui
+                    .add_enabled(i + 1 < n, egui::Button::new("▼  Nach unten"))
+                    .clicked()
+                {
+                    step = Some((key.clone(), 1));
+                    ui.close_menu();
+                }
+                if key != "library" && ui.button("Ausblenden").clicked() {
+                    hide = Some(key.clone());
+                    ui.close_menu();
+                }
+                ui.separator();
+                ui.menu_button("Seitenleiste anpassen …", |ui| self.side_customize(ui));
+            });
+        }
+
+        // Ziehen: Einfügemarke zeigen, beim Loslassen einsortieren
+        if let Some(drag) = self.side_drag.clone() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let pos = ui.ctx().pointer_interact_pos();
+            let released = ui.input(|i| !i.pointer.primary_down());
+            if let Some(p) = pos {
+                // Ziel = erster Bereich, dessen Mitte unter dem Mauszeiger liegt
+                let idx = rects.iter().filter(|r| r.center().y < p.y).count();
+                let y = match idx {
+                    0 => rects.first().map(|r| r.top() + 8.0),
+                    _ => rects.get(idx - 1).map(|r| r.bottom() + 2.0),
+                };
+                if let Some(y) = y {
+                    let x = ui.max_rect().x_range();
+                    ui.painter()
+                        .hline(x, y, Stroke::new(3.0_f32, theme::accent()));
+                }
+                if released {
+                    let target = visible.get(idx).map(String::as_str);
+                    move_before(&mut self.side_order, &drag, target);
+                    self.save_side_order();
+                }
+            }
+            if released {
+                self.side_drag = None;
             }
         }
-        ui.separator();
-        if ui.button("Alle einblenden").clicked() {
-            self.side_hidden.clear();
-            changed = true;
+        if let Some((key, d)) = step {
+            move_step(&mut self.side_order, &visible, &key, d);
+            self.save_side_order();
         }
-        if changed {
-            let mut v: Vec<&str> = self.side_hidden.iter().map(String::as_str).collect();
-            v.sort_unstable();
-            let s = v.join(",");
-            self.save_setting("side_hidden", &s);
+        if let Some(key) = hide {
+            self.side_hidden.insert(key);
+            self.save_side_hidden();
+        }
+    }
+
+    fn save_side_order(&mut self) {
+        let s = self.side_order.join(",");
+        self.save_setting("side_order", &s);
+    }
+
+    fn save_side_hidden(&mut self) {
+        let mut v: Vec<&str> = self.side_hidden.iter().map(String::as_str).collect();
+        v.sort_unstable();
+        let s = v.join(",");
+        self.save_setting("side_hidden", &s);
+    }
+
+    /// Reihenfolge (▲/▼) und Häkchen je Bereich (Bibliothek bleibt immer sichtbar).
+    pub(super) fn side_customize(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(260.0);
+        ui.label(RichText::new("SEITENLEISTE ANORDNEN").size(11.0).weak());
+        let mut hidden_changed = false;
+        let mut order_changed = false;
+        let n = self.side_order.len();
+        let mut step: Option<(String, isize)> = None;
+        for (i, key) in self.side_order.clone().iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("▲").small())
+                    .on_hover_text("Nach oben")
+                    .clicked()
+                {
+                    step = Some((key.clone(), -1));
+                }
+                if ui
+                    .add_enabled(i + 1 < n, egui::Button::new("▼").small())
+                    .on_hover_text("Nach unten")
+                    .clicked()
+                {
+                    step = Some((key.clone(), 1));
+                }
+                let label = side_label(key);
+                if key == "library" {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut true, label))
+                        .on_disabled_hover_text("Bibliothek bleibt immer sichtbar");
+                } else {
+                    let mut on = !self.side_hidden.contains(key);
+                    if ui.checkbox(&mut on, label).changed() {
+                        if on {
+                            self.side_hidden.remove(key);
+                        } else {
+                            self.side_hidden.insert(key.clone());
+                        }
+                        hidden_changed = true;
+                    }
+                }
+            });
+        }
+        if let Some((key, d)) = step {
+            // Im Menü zählen auch ausgeblendete Bereiche mit
+            let all = self.side_order.clone();
+            move_step(&mut self.side_order, &all, &key, d);
+            order_changed = true;
+        }
+        ui.label(
+            RichText::new(
+                "Tipp: Überschriften in der Seitenleiste lassen sich auch direkt ziehen.",
+            )
+            .weak()
+            .size(11.5),
+        );
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Alle einblenden").clicked() {
+                self.side_hidden.clear();
+                hidden_changed = true;
+            }
+            if ui.button("Standard-Reihenfolge").clicked() {
+                self.side_order = side_order_from("");
+                order_changed = true;
+            }
+        });
+        if hidden_changed {
+            self.save_side_hidden();
+        }
+        if order_changed {
+            self.save_side_order();
         }
     }
 
@@ -2794,6 +3003,41 @@ impl App {
 mod tests {
     use super::*;
     use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect};
+
+    fn keys(v: &[String]) -> String {
+        v.join(",")
+    }
+
+    #[test]
+    fn side_order() {
+        // Leer = Standard; Unbekanntes/Doppeltes fällt weg, Fehlendes hinten an
+        let d = side_order_from("");
+        assert_eq!(d.len(), SIDE_SECTIONS.len());
+        assert_eq!(d[0], "library");
+        let o = side_order_from("years,foo,roots,years");
+        assert_eq!(&o[..3], ["years", "roots", "library"]);
+        assert_eq!(o.len(), SIDE_SECTIONS.len());
+
+        let mut o: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        move_before(&mut o, "d", Some("a"));
+        assert_eq!(keys(&o), "d,a,b,c");
+        move_before(&mut o, "d", None);
+        assert_eq!(keys(&o), "a,b,c,d");
+        move_before(&mut o, "b", Some("b"));
+        assert_eq!(keys(&o), "a,b,c,d");
+        move_before(&mut o, "b", Some("c")); // gleiche Stelle
+        assert_eq!(keys(&o), "a,b,c,d");
+
+        // Schritt über sichtbare Bereiche: „b“ ist ausgeblendet und bleibt stehen
+        let vis: Vec<String> = ["a", "c", "d"].iter().map(|s| s.to_string()).collect();
+        move_step(&mut o, &vis, "c", -1);
+        assert_eq!(keys(&o), "c,b,a,d");
+        let vis: Vec<String> = ["c", "a", "d"].iter().map(|s| s.to_string()).collect();
+        move_step(&mut o, &vis, "c", -1); // ganz oben: nichts
+        assert_eq!(keys(&o), "c,b,a,d");
+        move_step(&mut o, &vis, "d", 1); // ganz unten: nichts
+        assert_eq!(keys(&o), "c,b,a,d");
+    }
 
     /// Ein Frame mit dem Umbenennen-Feld oben links; liefert die erzeugten Aktionen.
     fn frame(

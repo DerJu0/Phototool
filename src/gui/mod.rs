@@ -324,6 +324,10 @@ struct App {
     sidebar_collapsed: bool,
     /// Ausgeblendete Bereiche der Seitenleiste (Schlüssel aus `views::SIDE_SECTIONS`)
     side_hidden: HashSet<String>,
+    /// Reihenfolge der Seitenleisten-Bereiche (Schlüssel aus `views::SIDE_SECTIONS`)
+    side_order: Vec<String>,
+    /// Bereich, dessen Überschrift gerade gezogen wird
+    side_drag: Option<String>,
     /// Breite der rechten Werkzeugleisten-Gruppe (vom letzten Frame)
     toolbar_right_w: f32,
     /// Akzentfarbe geändert, aber noch nicht gespeichert (Farbwähler wird gezogen)
@@ -441,6 +445,7 @@ impl App {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
+        let side_order = views::side_order_from(&setting("side_order").unwrap_or_default());
         let map = map::MapView::new(lib.dir.join("tiles"), cc.egui_ctx.clone());
         let raw = rawedit::RawState::load(&db, &cc.egui_ctx);
         let sort = match setting("sort").as_deref() {
@@ -483,6 +488,8 @@ impl App {
             deferred: Vec::new(),
             sidebar_collapsed,
             side_hidden,
+            side_order,
+            side_drag: None,
             toolbar_right_w: 480.0,
             accent_unsaved: false,
             categories: Vec::new(),
