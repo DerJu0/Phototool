@@ -18,6 +18,7 @@ mod map;
 mod menus;
 mod places;
 mod props;
+mod rawedit;
 mod stats;
 mod theme;
 mod updater;
@@ -199,6 +200,10 @@ enum Action {
     ToggleExcludeCategory(i64),
     /// Unterkategorie aus den Ergebnissen ausschließen / wieder einbeziehen
     ToggleExcludeTag(i64),
+    /// RAW-Dateien der gewählten Fotos im Bearbeitungsprogramm öffnen
+    OpenRaw,
+    /// Fenster „RAW-Dateien“ öffnen
+    OpenRawWindow,
     ToggleYear(i32),
     ToggleRoot(i64),
     ResetFilters,
@@ -372,6 +377,8 @@ struct App {
     confirm: Option<Confirm>,
     place_dialog: Option<places::PlaceDialog>,
     data_win: Option<data::DataWindow>,
+    /// Verknüpfte RAW-Ordner, Bearbeitungsprogramm, RAW-Index
+    raw: rawedit::RawState,
     /// Beim Start auf GitHub nach neuen Versionen suchen
     update_check: bool,
     /// Gefundenes neueres Release
@@ -426,6 +433,7 @@ impl App {
             .map(str::to_string)
             .collect();
         let map = map::MapView::new(lib.dir.join("tiles"), cc.egui_ctx.clone());
+        let raw = rawedit::RawState::load(&db);
         let sort = match setting("sort").as_deref() {
             Some("desc") => SortOrder::DateDesc,
             Some("name") => SortOrder::Name,
@@ -507,6 +515,7 @@ impl App {
             confirm: None,
             place_dialog: None,
             data_win: None,
+            raw,
             update_check,
             update: None,
             update_job: None,
@@ -518,6 +527,7 @@ impl App {
         };
         app.apply_theme(&cc.egui_ctx);
         app.refresh_all(true);
+        app.raw.reindex(&cc.egui_ctx);
         if app.update_check {
             app.start_update_check(&cc.egui_ctx, false);
         }
@@ -677,6 +687,8 @@ impl App {
 
     fn refresh_all(&mut self, reset_scroll: bool) {
         self.refresh_lists();
+        // Neu angelegte RAW-Dateien neben den Fotos wieder finden
+        self.raw.forget();
         self.refresh_ids(reset_scroll);
     }
 
@@ -1647,6 +1659,7 @@ impl App {
                 }
             }
             Key::Z if pv => self.deferred.push(Action::ToggleZoom),
+            Key::E if !m.command => self.deferred.push(Action::OpenRaw),
             Key::Escape if self.view != ViewMode::Grid => self.view = ViewMode::Grid,
             Key::C if !m.command && !pv => self.deferred.push(Action::OpenCompare),
             Key::Escape => self.clear_selection(),
@@ -2034,6 +2047,8 @@ impl App {
                 }
             }
             Action::Hint(text) => self.notify(text),
+            Action::OpenRaw => self.open_raw_targets(),
+            Action::OpenRawWindow => self.raw.window = true,
             Action::OpenDataWindow => {
                 if self.data_win.is_none() {
                     self.data_win = Some(data::DataWindow::new(&self.lib));
@@ -2309,6 +2324,7 @@ impl eframe::App for App {
         }
         self.handle_keys(ctx);
         self.poll_update_check();
+        self.poll_raw_index(ctx);
         if self.accent_unsaved && !ctx.input(|i| i.pointer.any_down()) {
             self.accent_unsaved = false;
             self.save_setting("accent", &theme::accent_hex(theme::accent()));
@@ -2384,6 +2400,7 @@ impl eframe::App for App {
         self.dialogs(ctx);
         self.place_dialog(ctx);
         self.data_window(ctx);
+        self.raw_window(ctx);
         self.props_window(ctx);
         self.stats_window(ctx);
         self.help_window(ctx);

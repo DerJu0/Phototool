@@ -16,6 +16,7 @@ pub mod duplicates;
 pub mod exifinfo;
 pub mod export;
 pub mod library;
+pub mod raw;
 pub mod scanner;
 pub mod search;
 pub mod thumbs;

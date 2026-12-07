@@ -11,12 +11,13 @@ use phototool::search;
 use phototool::thumbs::{THUMB_LARGE, THUMB_SIZE};
 use phototool::util::{human_bytes, sanitize_filename};
 
-const HOTKEY_HELP: [(&str, &str); 20] = [
+const HOTKEY_HELP: [(&str, &str); 21] = [
     ("1 – 9", "Kategorie umschalten"),
     ("0", "Alle Kategorien entfernen"),
     ("Strg + 0 – 5", "Sterne vergeben"),
     ("Alt + 0 – 5", "Farbmarke (Rot, Gelb, Grün, Blau, Violett)"),
     ("C", "Auswahl vergleichen (2–4 Fotos)"),
+    ("E", "RAW-Datei zum Foto bearbeiten"),
     ("Mausrad  ·  + / −", "Einzelansicht: zoomen"),
     ("Z  ·  Doppelklick", "Einzelansicht: Einpassen ↔ 100 %"),
     ("Ziehen", "Einzelansicht: Ausschnitt verschieben"),
@@ -189,6 +190,14 @@ impl App {
                             {
                                 self.watcher.set_enabled(watch);
                                 self.save_setting("watch", if watch { "1" } else { "0" });
+                            }
+                            if ui
+                                .button("📷 RAW-Dateien …")
+                                .on_hover_text("RAW-Ordner verknüpfen und Bearbeitungsprogramm wählen")
+                                .clicked()
+                            {
+                                actions.push(Action::OpenRawWindow);
+                                ui.close_menu();
                             }
                             ui.separator();
                             if ui
@@ -1650,6 +1659,7 @@ impl App {
                         row(ui, "Ordner", m.dir.clone());
                         row(ui, "Standort", loc.unwrap_or_else(|| "–".into()));
                     });
+                self.raw_row(ui, m, actions);
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .button("📂 Explorer")

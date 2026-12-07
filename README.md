@@ -15,6 +15,7 @@ Schnelles, in Rust geschriebenes Desktop-Tool zum **Kategorisieren sehr großer 
 * **Automatische Beobachtung:** neue, geänderte und gelöschte Fotos werden sofort übernommen – ohne Neuscan.
 * **Statistiken:** Kennzahlen und Diagramme zur Bibliothek (⚙ → Statistiken).
 * **Kalender:** Monatsansicht in der Seitenleiste, Tage mit Fotos sind gelb hinterlegt; ein Klick zeigt die Fotos dieses Tages.
+* **RAW bearbeiten:** RAW-Ordner verknüpfen und über das JPG/PNG mit `E` die zugehörige RAW-Datei im Bearbeitungsprogramm öffnen.
 * **Karte:** zeigt anhand der GPS-Daten, wo wie viele Fotos aufgenommen wurden; ein Klick auf einen Punkt zeigt genau diese Fotos.
 * **Orte von Hand:** Fotos ohne GPS-Daten per Rechtsklick auf die Karte verorten, Koordinaten eingeben oder gespeicherte Orte wie „Nürburgring“ anlegen und zuweisen.
 * **Quer- und Hochformat:** wird automatisch erkannt (inkl. EXIF-Drehung); Filter in der Seitenleiste und Suche `format:hoch`.
@@ -124,6 +125,16 @@ Fotos ohne GPS-Daten (oder mit falschen) lassen sich selbst verorten:
 * Manuell gesetzte Positionen werden von einem erneuten Scan **nicht** überschrieben. Auf der Karte erscheinen gespeicherte Orte als Stecknadeln mit Namen.
 * Suche: `ort:nürburgring`; Orte werden auch bei der Suche ohne Präfix gefunden.
 
+### RAW-Dateien bearbeiten
+
+Wer RAW + JPG fotografiert oder die RAWs getrennt aufbewahrt, kann über das JPG/PNG direkt die zugehörige RAW-Datei zum Bearbeiten öffnen.
+
+* **RAW-Ordner verknüpfen:** ⚙ → **„📷 RAW-Dateien …“** → „Ordner verknüpfen …“ (mehrere möglich, Unterordner werden mit durchsucht). RAW-Dateien **direkt neben dem Foto** werden auch ohne Verknüpfung gefunden.
+* **Zuordnung:** gleicher Dateiname, beliebige RAW-Endung (CR2, CR3, NEF, ARW, RAF, ORF, RW2, DNG …), Groß-/Kleinschreibung egal. Exportnamen wie `IMG_1234-bearbeitet.jpg`, `IMG_1234-Edit.jpg`, `IMG_1234 (2).jpg` oder `IMG_1234-2.jpg` werden dem Original `IMG_1234` zugeordnet. Gibt es den Namen mehrfach, gewinnt die RAW-Datei, deren Ordnerstruktur am besten passt (`Fotos\2025\Urlaub\IMG_1.jpg` ↔ `RAW\2025\Urlaub\IMG_1.CR3`).
+* **Öffnen:** Taste **`E`**, Rechtsklick → „📷 RAW bearbeiten“ oder der gelbe Knopf **RAW BEARBEITEN** im Info-Bereich (dort stehen auch Dateiname und ein Knopf „Im Explorer zeigen“). Mit Mehrfachauswahl öffnet `E` bis zu 20 RAWs auf einmal.
+* **Bearbeitungsprogramm:** Standard ist das in Windows für die RAW-Endung eingestellte Programm. Im selben Fenster lässt sich gezielt ein Programm wählen (z. B. Lightroom Classic, Darktable, RawTherapee, Capture One, Affinity Photo).
+* Neue RAW-Dateien in den verknüpften Ordnern: im Fenster „⟳ Neu einlesen“ (wird außerdem bei jedem Start erledigt); neue RAWs direkt neben den Fotos findet `F5`.
+
 ### Quer- und Hochformat
 
 Das Format wird automatisch aus den Bildmaßen bestimmt – die EXIF-Drehung wird berücksichtigt, ein hochkant gehaltenes Kamerafoto zählt also als Hochformat. Bis 3 % Unterschied gilt ein Bild als quadratisch. In der Seitenleiste unter **FORMAT** (mit Anzahl) oder per Suche `format:quer`, `format:hoch`, `format:quadrat`. Fotos ohne gespeicherte Maße aus älteren Versionen werden beim nächsten Scan einmalig nachgelesen (nur der Dateikopf).
@@ -179,6 +190,7 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 | `Strg + 0–5` | Sterne |
 | `Alt + 0–5` | Farbmarke |
 | `C` | Auswahl vergleichen (2–4 Fotos) |
+| `E` | Zugehörige RAW-Datei bearbeiten |
 | Mausrad, `+` / `−` | Einzelansicht: zoomen (zur Mausposition hin) |
 | `Z` / Doppelklick | Einzelansicht: Einpassen ↔ 100 % |
 | Ziehen | Einzelansicht: gezoomten Ausschnitt verschieben |
@@ -213,6 +225,9 @@ phototool location                               # aktuellen Speicherort anzeige
 phototool location E:\Phototool                  # Bibliothek dorthin kopieren und künftig dort nutzen
 phototool location --reset                       # zurück zum Standardordner
 phototool search "kamera:sony #natur"            # Fotos suchen
+phototool raw --add D:\RAW                       # RAW-Ordner verknüpfen (--remove zum Lösen)
+phototool raw --editor "C:\Program Files\darktable\bin\darktable.exe"   # Bearbeitungsprogramm ("" = Standard)
+phototool raw "pfad:Urlaub"                      # zu den Treffern die RAW-Dateien anzeigen (--open öffnet sie)
 phototool tag Katze "pfad:Haustiere"            # allen Treffern eine Unterkategorie geben
 phototool tag Katze "pfad:Stadt" --remove        # wieder entfernen
 phototool export -c Urlaub -t E:\Sortiert          # Kategorie kopieren
@@ -286,6 +301,7 @@ src/
 ├── db.rs          SQLite-Index (WAL), Filter, Kategorien + Unterkategorien, Sterne, Farben, Statistik
 ├── duplicates.rs  Identische (xxh3) und ähnliche (dHash, Mehrfach-Index) Fotos
 ├── search.rs      Such-Syntax (kamera:, objektiv:, kategorie:, sub:/#, name:, pfad:, -Ausschluss)
+├── raw.rs         RAW-Dateien zu Fotos finden (verknüpfte Ordner, Exportnamen) und öffnen
 ├── scanner.rs     Paralleler, inkrementeller Scan (jwalk + rayon)
 ├── exifinfo.rs    EXIF: Datum, Kamera, Objektiv, GPS, Ausrichtung, Detail-Eigenschaften, Vorschauen
 ├── thumbs.rs      Thumbnail-Erzeugung und -Cache

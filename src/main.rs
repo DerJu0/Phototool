@@ -100,6 +100,27 @@ enum Cmd {
         #[arg(long)]
         clear: bool,
     },
+    /// RAW-Ordner verknüpfen und RAW-Dateien zu Fotos finden,
+    /// z. B.: phototool raw --add D:\RAW   ·   phototool raw "pfad:urlaub" --open
+    Raw {
+        /// Suchanfrage: zu den Treffern die RAW-Dateien ausgeben (leer = Einstellungen zeigen)
+        query: Option<String>,
+        /// RAW-Ordner verknüpfen
+        #[arg(long)]
+        add: Option<PathBuf>,
+        /// Verknüpfung eines RAW-Ordners entfernen
+        #[arg(long)]
+        remove: Option<PathBuf>,
+        /// Bearbeitungsprogramm (.exe); "" = Standardprogramm
+        #[arg(long)]
+        editor: Option<String>,
+        /// Gefundene RAW-Dateien im Bearbeitungsprogramm öffnen
+        #[arg(long)]
+        open: bool,
+        /// Maximal so viele Fotos
+        #[arg(short, long, default_value_t = 100)]
+        limit: usize,
+    },
     /// Fotos suchen und Pfade ausgeben, z. B.: phototool search "kamera:sony #natur"
     Search {
         query: String,
@@ -362,6 +383,84 @@ fn run() -> Result<()> {
             } else {
                 bail!("Ort „{place}“ gibt es nicht – erst mit `phototool places --add` anlegen");
             }
+            Ok(())
+        }
+        Cmd::Raw {
+            query,
+            add,
+            remove,
+            editor,
+            open,
+            limit,
+        } => {
+            use phototool::raw;
+            let db = Db::open(&lib.db_path())?;
+            let mut dirs = raw::parse_dirs(&db.setting("raw_dirs").unwrap_or_default());
+            let key = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
+            if let Some(d) = add {
+                let d = std::path::absolute(&d)?;
+                if !d.is_dir() {
+                    bail!("Ordner {} gibt es nicht", d.display());
+                }
+                if !dirs.iter().any(|x| key(x) == key(&d)) {
+                    dirs.push(d);
+                }
+            }
+            if let Some(d) = remove {
+                let d = std::path::absolute(&d)?;
+                dirs.retain(|x| key(x) != key(&d));
+            }
+            db.set_setting("raw_dirs", &raw::join_dirs(&dirs))?;
+            if let Some(e) = &editor {
+                db.set_setting("raw_editor", e.trim())?;
+            }
+            let editor = db
+                .setting("raw_editor")
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            let Some(query) = query else {
+                println!("RAW-Ordner:");
+                if dirs.is_empty() {
+                    println!(
+                        "  (keine – RAW-Dateien direkt neben den Fotos werden trotzdem gefunden)"
+                    );
+                }
+                for d in &dirs {
+                    println!("  {}", d.display());
+                }
+                println!(
+                    "Bearbeiten mit: {}",
+                    editor
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "Standardprogramm".into())
+                );
+                return Ok(());
+            };
+            let idx = raw::RawIndex::build(&dirs);
+            let ids = db.query_ids(&Filter {
+                query,
+                ..Default::default()
+            })?;
+            let mut found = 0;
+            for p in db.get_photos(&ids[..ids.len().min(limit)])? {
+                match idx.find(std::path::Path::new(&p.path)) {
+                    Some(r) => {
+                        found += 1;
+                        println!("{}  →  {}", p.path, r.display());
+                        if open {
+                            raw::open(&r, editor.as_deref())?;
+                        }
+                    }
+                    None => println!("{}  →  –", p.path),
+                }
+            }
+            println!(
+                "{} von {} Fotos mit RAW-Datei ({} RAW-Dateien in den Ordnern)",
+                fmt_count(found),
+                fmt_count(ids.len().min(limit) as u64),
+                fmt_count(idx.len() as u64)
+            );
             Ok(())
         }
         Cmd::Tags => {

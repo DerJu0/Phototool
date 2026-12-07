@@ -113,6 +113,23 @@ impl App {
                     self.deferred.push(Action::OpenExternal(m.path.clone()));
                     ui.close_menu();
                 }
+                let raw = self.raw.find(m.id, &m.path);
+                let hover = match &raw {
+                    Some(p) => p.display().to_string(),
+                    None => "Keine RAW-Datei mit demselben Namen gefunden – RAW-Ordner unter ⚙ > „RAW-Dateien …“ verknüpfen".into(),
+                };
+                if ui
+                    .add_enabled(
+                        raw.is_some(),
+                        egui::Button::new("📷  RAW bearbeiten          E"),
+                    )
+                    .on_hover_text(&hover)
+                    .on_disabled_hover_text(&hover)
+                    .clicked()
+                {
+                    self.deferred.push(Action::OpenRaw);
+                    ui.close_menu();
+                }
                 if ui.button("📂  Im Explorer zeigen").clicked() {
                     self.deferred.push(Action::Reveal(m.path.clone()));
                     ui.close_menu();
