@@ -124,6 +124,7 @@ Fotos ohne GPS-Daten (oder mit falschen) lassen sich selbst verorten:
 * **Rechtsklick auf Fotos** (oder Auswahlleiste / Info-Bereich) → **📍 Ort**: gespeicherten Ort zuweisen, Koordinaten eingeben oder „Manuellen Ort entfernen“ (dann gilt wieder die Position aus den EXIF-Daten).
 * Manuell gesetzte Positionen werden von einem erneuten Scan **nicht** überschrieben. Auf der Karte erscheinen gespeicherte Orte als Stecknadeln mit Namen.
 * Suche: `ort:nürburgring`; Orte werden auch bei der Suche ohne Präfix gefunden.
+* **Fotos ohne Ort finden:** In der Seitenleiste unter BIBLIOTHEK → **📍 Ohne Ort** (mit Anzahl) zeigt alle Fotos ohne Standort – weder GPS-Daten noch zugewiesener Ort. Der Filter lässt sich mit „Unkategorisiert“, Kategorien, Ordnern und der Suche kombinieren. In der Suche: `ort:keiner` (ohne) bzw. `-ort:keiner` (mit Standort).
 
 ### RAW-Dateien bearbeiten
 
@@ -157,6 +158,7 @@ Die Suchleiste (`Strg + F` oder `/`) durchsucht ohne Präfix alles auf einmal. L
 | `01.06.2025..15.06.2025` | Zeitraum (beide Tage eingeschlossen) |
 | `format:hoch` / `quer` / `quadrat` | Hoch-, Querformat oder quadratisch |
 | `ort:nürburgring` | gespeicherter Ort |
+| `ort:keiner` / `-ort:keiner` | ohne / mit Standort |
 | `-sub:privat` | Ausschluss |
 | `bmw -kategorie:motorsport` | „BMW“, aber ohne Fotos der Kategorie Motorsport (samt ihrer Unterkategorien) |
 

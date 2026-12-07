@@ -229,6 +229,7 @@ fn run() -> Result<()> {
             println!("Datenmenge:       {}", human_bytes(s.bytes));
             println!("Mit EXIF-Datum:   {}", fmt_count(s.with_exif_date));
             println!("Unkategorisiert:  {}", fmt_count(s.uncategorized));
+            println!("Ohne Ort:         {}", fmt_count(s.no_location));
             println!("Ordner:");
             for r in db.roots()? {
                 println!(

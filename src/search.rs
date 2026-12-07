@@ -101,6 +101,14 @@ impl SearchScope {
     }
 }
 
+/// `ort:keiner` (bzw. `ohne`, `kein`, `none`, `-`) meint Fotos ohne Standort.
+pub fn is_no_place(value: &str) -> bool {
+    matches!(
+        value.trim().to_lowercase().as_str(),
+        "keiner" | "kein" | "keine" | "ohne" | "none" | "-"
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Term {
     pub scope: SearchScope,

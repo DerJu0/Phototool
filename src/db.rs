@@ -372,6 +372,8 @@ pub struct Filter {
     pub sort: SortOrder,
     /// Kartenausschnitt: (min. Breite, min. Länge, max. Breite, max. Länge)
     pub geo: Option<[f64; 4]>,
+    /// Nur Fotos ohne Standort (keine Koordinaten, also auch kein gespeicherter Ort)
+    pub no_location: bool,
 }
 
 impl Filter {
@@ -390,6 +392,8 @@ pub struct Stats {
     pub photos: u64,
     pub bytes: u64,
     pub uncategorized: u64,
+    /// Fotos ohne Standort
+    pub no_location: u64,
     pub with_exif_date: u64,
     /// Fotos, die mit einer älteren Metadaten-Version indiziert wurden
     pub outdated: u64,
@@ -509,6 +513,9 @@ pub fn path_within(inner: &str, outer: &str) -> bool {
 
 const LIKE: &str = " LIKE ? ESCAPE '\\'";
 
+/// SQL-Bedingung „Foto hat keinen Standort“ (Tabellenalias `p`).
+const NO_LOCATION: &str = "(p.gps_lat IS NULL OR p.gps_lon IS NULL)";
+
 /// SQL-Bedingung für einen Suchbegriff.
 fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
     if matches!(t.scope, SearchScope::Rating | SearchScope::Label) {
@@ -571,6 +578,12 @@ fn term_sql(t: &Term, sql: &mut String, args: &mut Vec<Value>) {
             }
             None => sql.push_str("(0 = 1)"),
         }
+        return;
+    }
+    // `ort:keiner` = ohne Standort, `-ort:keiner` = mit Standort
+    if t.scope == SearchScope::Place && search::is_no_place(&t.value) {
+        sql.push_str(if t.negate { " AND NOT " } else { " AND " });
+        sql.push_str(NO_LOCATION);
         return;
     }
     let pat = Value::Text(format!("%{}%", escape_like(&t.value)));
@@ -1209,6 +1222,9 @@ impl Db {
                 Value::Real(lo1),
             ]);
         }
+        if f.no_location {
+            sql.push_str(&format!(" AND {NO_LOCATION}"));
+        }
         for term in search::parse(&f.query, f.scope) {
             term_sql(&term, &mut sql, &mut args);
         }
@@ -1590,13 +1606,16 @@ impl Db {
     }
 
     pub fn stats(&self) -> Result<Stats> {
-        let (photos, bytes, with_exif_date, outdated): (i64, i64, i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(size), 0), COALESCE(SUM(date_exif), 0),
-                    COALESCE(SUM(meta_version < ?1), 0)
-             FROM photos",
-            [META_VERSION],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let (photos, bytes, with_exif_date, outdated, no_location): (i64, i64, i64, i64, i64) =
+            self.conn.query_row(
+                &format!(
+                    "SELECT COUNT(*), COALESCE(SUM(size), 0), COALESCE(SUM(date_exif), 0),
+                        COALESCE(SUM(meta_version < ?1), 0), COALESCE(SUM({NO_LOCATION}), 0)
+                     FROM photos p"
+                ),
+                [META_VERSION],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
         let categorized: i64 = self.conn.query_row(
             "SELECT COUNT(DISTINCT photo_id) FROM photo_categories",
             [],
@@ -1606,6 +1625,7 @@ impl Db {
             photos: photos as u64,
             bytes: bytes as u64,
             uncategorized: (photos - categorized).max(0) as u64,
+            no_location: no_location as u64,
             with_exif_date: with_exif_date as u64,
             outdated: outdated as u64,
         })
@@ -2171,6 +2191,21 @@ mod tests {
         let photos = db.get_photos(&all).unwrap();
         assert!(photos.iter().all(|p| p.categories == vec![cat]));
         assert_eq!(db.stats().unwrap().uncategorized, 0);
+
+        // Ohne Ort: Filter, Zähler und Such-Syntax
+        db.set_location(&all[..1], 48.1, 11.6).unwrap();
+        assert_eq!(db.stats().unwrap().no_location, 2);
+        let no_loc = db
+            .query_ids(&Filter {
+                no_location: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(no_loc.len(), 2);
+        assert!(!no_loc.contains(&all[0]));
+        assert_eq!(q(&db, "ort:keiner"), 2);
+        assert_eq!(q(&db, "-ort:keiner"), 1);
+        assert_eq!(q(&db, "standort:ohne"), 2);
 
         // Ordner entfernen löscht Fotos + Zuordnungen
         db.remove_root(root).unwrap();

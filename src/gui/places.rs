@@ -477,6 +477,11 @@ impl App {
         self.invalidate(ids);
         self.map_dirty = true;
         self.refresh_places();
+        // Zähler „Ohne Ort“ in der Seitenleiste
+        let r = self.db.stats();
+        if let Some(s) = self.report(r) {
+            self.stats = s;
+        }
         if let Some(pid) = self
             .props
             .as_ref()

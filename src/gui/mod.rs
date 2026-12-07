@@ -196,6 +196,8 @@ struct Suggestion {
 
 enum Action {
     CategoryFilter(CategoryFilter),
+    /// Filter „Ohne Ort“ ein/aus
+    ToggleNoLocation,
     ToggleTagFilter(i64),
     /// Hauptkategorie aus den Ergebnissen ausschließen / wieder einbeziehen
     ToggleExcludeCategory(i64),
@@ -1724,6 +1726,13 @@ impl App {
                 if let CategoryFilter::Category(id) = c {
                     f.exclude_categories.retain(|x| *x != id);
                 }
+                self.set_filter(f);
+            }
+            Action::ToggleNoLocation => {
+                let f = Filter {
+                    no_location: !self.filter.no_location,
+                    ..self.filter.clone()
+                };
                 self.set_filter(f);
             }
             Action::ToggleTagFilter(t) => {

@@ -624,6 +624,9 @@ impl App {
                     }
                 }
             }
+            if f.no_location && chip(ui, "📍 Ohne Ort  ✖", fill, fg, stroke).clicked() {
+                actions.push(Action::ToggleNoLocation);
+            }
             if let Some(t) = f.tag {
                 let name = format!("{}  ✖", self.sub_label(t));
                 if theme::tag_chip(ui, &name, None, true).clicked() {
@@ -977,6 +980,25 @@ impl App {
                     CategoryFilter::Uncategorized
                 },
             ));
+        }
+        if nav_item(
+            ui,
+            NavItem {
+                icon: Some("📍"),
+                label: "Ohne Ort",
+                count: Some(self.stats.no_location),
+                selected: self.filter.no_location,
+                ..Default::default()
+            },
+        )
+        .on_hover_text(
+            "Fotos ohne Standort (keine GPS-Daten, kein Ort zugewiesen).\n\
+             Lässt sich mit „Unkategorisiert“ und Kategorien kombinieren.\n\
+             In der Suche: ort:keiner",
+        )
+        .clicked()
+        {
+            actions.push(Action::ToggleNoLocation);
         }
     }
 
@@ -2750,6 +2772,7 @@ impl App {
                         ("farbe:rot", "Farbmarke"),
                         ("format:hoch  ·  quer  ·  quadrat", "Hoch-/Querformat"),
                         ("ort:nürburgring", "Gespeicherter Ort"),
+                        ("ort:keiner  ·  -ort:keiner", "Ohne bzw. mit Standort"),
                         ("-sub:privat", "Ausschließen"),
                         (
                             "-kategorie:motorsport",
