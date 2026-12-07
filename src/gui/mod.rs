@@ -326,6 +326,8 @@ struct App {
     side_hidden: HashSet<String>,
     /// Reihenfolge der Seitenleisten-Bereiche (Schlüssel aus `views::SIDE_SECTIONS`)
     side_order: Vec<String>,
+    /// Eingeklappte Seitenleisten-Bereiche
+    side_collapsed: HashSet<String>,
     /// Bereich, dessen Überschrift gerade gezogen wird
     side_drag: Option<String>,
     /// Breite der rechten Werkzeugleisten-Gruppe (vom letzten Frame)
@@ -446,6 +448,12 @@ impl App {
             .map(str::to_string)
             .collect();
         let side_order = views::side_order_from(&setting("side_order").unwrap_or_default());
+        let side_collapsed: HashSet<String> = setting("side_collapsed")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
         let map = map::MapView::new(lib.dir.join("tiles"), cc.egui_ctx.clone());
         let raw = rawedit::RawState::load(&db, &cc.egui_ctx);
         let sort = match setting("sort").as_deref() {
@@ -489,6 +497,7 @@ impl App {
             sidebar_collapsed,
             side_hidden,
             side_order,
+            side_collapsed,
             side_drag: None,
             toolbar_right_w: 480.0,
             accent_unsaved: false,

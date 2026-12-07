@@ -95,6 +95,15 @@ pub(super) fn side_order_from(s: &str) -> Vec<String> {
     v
 }
 
+/// Überschrift eines Bereichs, wie sie in der Seitenleiste steht.
+fn side_title(key: &str) -> &'static str {
+    match key {
+        "rating" => "Bewertung",
+        "format" => "Format",
+        k => side_label(k),
+    }
+}
+
 fn side_label(key: &str) -> &'static str {
     SIDE_SECTIONS
         .iter()
@@ -955,9 +964,13 @@ impl App {
         let mut rects: Vec<Rect> = Vec::with_capacity(n);
         let mut step: Option<(String, isize)> = None;
         let mut hide: Option<String> = None;
+        let mut toggle: Option<String> = None;
+        let mut all_collapsed: Option<bool> = None;
         for (i, key) in visible.iter().enumerate() {
+            let collapsed = self.side_collapsed.contains(key);
             let r = ui
                 .scope(|ui| match key.as_str() {
+                    _ if collapsed => section(ui, side_title(key)),
                     "library" => self.side_library(ui, actions),
                     "categories" => self.side_categories(ui, actions),
                     "rating" => self.side_rating(ui, actions),
@@ -979,15 +992,70 @@ impl App {
                     egui::Id::new(("side_head", key.as_str())),
                     Sense::click_and_drag(),
                 )
-                .on_hover_text("Ziehen, um den Bereich zu verschieben · Rechtsklick: Optionen");
+                .on_hover_text(if collapsed {
+                    "Klicken zum Ausklappen · Ziehen zum Verschieben · Rechtsklick: Optionen"
+                } else {
+                    "Klicken zum Einklappen · Ziehen zum Verschieben · Rechtsklick: Optionen"
+                });
+            // Pfeil rechts in der Überschrift: ▸ eingeklappt, ▾ ausgeklappt
+            {
+                let c = egui::pos2(head.right() - 7.0, head.center().y);
+                let v = ui.visuals();
+                let col = if h.hovered() {
+                    v.strong_text_color()
+                } else {
+                    v.weak_text_color()
+                };
+                let p = ui.painter();
+                p.rect_filled(
+                    Rect::from_center_size(c, vec2(16.0, 14.0)),
+                    0.0,
+                    v.panel_fill,
+                );
+                let pts = if collapsed {
+                    vec![
+                        c + vec2(-2.5, -4.5),
+                        c + vec2(3.5, 0.0),
+                        c + vec2(-2.5, 4.5),
+                    ]
+                } else {
+                    vec![
+                        c + vec2(-4.5, -2.5),
+                        c + vec2(4.5, -2.5),
+                        c + vec2(0.0, 3.5),
+                    ]
+                };
+                p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+            }
             if h.hovered() && self.side_drag.is_none() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
             if h.drag_started() {
                 self.side_drag = Some(key.clone());
             }
+            if h.clicked() {
+                toggle = Some(key.clone());
+            }
             h.context_menu(|ui| {
                 ui.set_min_width(200.0);
+                let label = if collapsed {
+                    "Ausklappen"
+                } else {
+                    "Einklappen"
+                };
+                if ui.button(label).clicked() {
+                    toggle = Some(key.clone());
+                    ui.close_menu();
+                }
+                if ui.button("Alle einklappen").clicked() {
+                    all_collapsed = Some(true);
+                    ui.close_menu();
+                }
+                if ui.button("Alle ausklappen").clicked() {
+                    all_collapsed = Some(false);
+                    ui.close_menu();
+                }
+                ui.separator();
                 if ui
                     .add_enabled(i > 0, egui::Button::new("▲  Nach oben"))
                     .clicked()
@@ -1046,6 +1114,27 @@ impl App {
             self.side_hidden.insert(key);
             self.save_side_hidden();
         }
+        if let Some(key) = toggle {
+            if !self.side_collapsed.remove(&key) {
+                self.side_collapsed.insert(key);
+            }
+            self.save_side_collapsed();
+        }
+        if let Some(c) = all_collapsed {
+            self.side_collapsed = if c {
+                visible.into_iter().collect()
+            } else {
+                HashSet::new()
+            };
+            self.save_side_collapsed();
+        }
+    }
+
+    fn save_side_collapsed(&mut self) {
+        let mut v: Vec<&str> = self.side_collapsed.iter().map(String::as_str).collect();
+        v.sort_unstable();
+        let s = v.join(",");
+        self.save_setting("side_collapsed", &s);
     }
 
     fn save_side_order(&mut self) {
