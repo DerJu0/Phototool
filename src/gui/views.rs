@@ -13,7 +13,7 @@ use phototool::util::{human_bytes, sanitize_filename};
 
 const HOTKEY_HELP: [(&str, &str); 22] = [
     ("1 – 9", "Kategorie umschalten"),
-    ("Strg + F (Einzelansicht)", "Kategorie suchen und zuweisen"),
+    ("Strg + K", "Kategorie suchen und zuweisen"),
     ("0", "Alle Kategorien entfernen"),
     ("Strg + 0 – 5", "Sterne vergeben"),
     ("Alt + 0 – 5", "Farbmarke (Rot, Gelb, Grün, Blau, Violett)"),

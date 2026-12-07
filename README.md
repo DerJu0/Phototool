@@ -168,7 +168,7 @@ Mehrere Begriffe müssen alle zutreffen. Englische Präfixe (`camera:`, `lens:`,
 
 Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Einzelansicht (`Enter`) lässt sich der Bestand Foto für Foto mit den Zifferntasten durcharbeiten.
 
-**Kategorie-Schnellsuche:** In der Einzel- und Vergleichsansicht öffnet `Strg + F` ein Suchfeld für Haupt- und Unterkategorien. Ein paar Buchstaben tippen, mit `↑`/`↓` wählen, `Enter` schaltet die Kategorie für das angezeigte Foto um und schließt das Feld; `Umschalt + Enter` (oder Klick) lässt es für weitere offen. Gefunden wird auch über die Hauptkategorie („tiere“ zeigt alle Tiere) oder gezielt mit `Tiere/Kat`. Gibt es den Namen noch nicht, legt `Enter` ihn als Unterkategorie an. In der Übersicht bleibt `Strg + F` die Bibliothekssuche.
+**Kategorie-Schnellsuche:** `Strg + K` öffnet ein Suchfeld für Haupt- und Unterkategorien – in der Übersicht für die ausgewählten Fotos, in der Einzel- und Vergleichsansicht für das angezeigte. Ein paar Buchstaben tippen, mit `↑`/`↓` wählen, `Enter` wendet die Kategorie an (bzw. entfernt sie, wenn alle Fotos sie schon haben) und schließt das Feld; `Umschalt + Enter` (oder Klick) lässt es für weitere offen, `Esc` schließt es. Gefunden wird auch über die Hauptkategorie („tiere“ zeigt alle Tiere) oder gezielt mit `Tiere/Kat`. Gibt es den Namen noch nicht, legt `Enter` ihn als Unterkategorie an. Ist in den Einstellungen „Automatisch zum nächsten Foto springen“ an, geht es bei einem einzelnen Foto danach direkt zum nächsten – so lässt sich ein Bestand mit `Strg + K`, ein paar Buchstaben und `Enter` durcharbeiten, ohne die Einzelansicht zu öffnen.
 
 ### Tastenkürzel
 
@@ -178,7 +178,7 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 | `0` | Alle Kategorien entfernen |
 | `T` | Unterkategorie zuordnen (`Katze` oder `Tiere/Katze`) |
 | `Strg + F` / `/` | Bibliothek durchsuchen |
-| `Strg + F` (Einzel-/Vergleichsansicht) | Kategorie suchen und zuweisen |
+| `Strg + K` | Kategorie suchen und zuweisen |
 | `I` | Info-Bereich ein/aus |
 | Pfeiltasten, Bild ↑/↓, Pos1/Ende | Navigieren |
 | Umschalt + Pfeile / Umschalt + Klick | Auswahl erweitern |

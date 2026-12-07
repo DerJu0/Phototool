@@ -1,7 +1,7 @@
-//! Schnellsuche für Kategorien: Strg+F in der Einzel- oder Vergleichsansicht.
+//! Schnellsuche für Kategorien: Strg+K, in der Übersicht wie in der Einzelansicht.
 //!
 //! Tippen filtert Haupt- und Unterkategorien, Enter schaltet die markierte für
-//! das angezeigte Foto um. Gibt es keinen passenden Namen, legt Enter die
+//! die gewählten Fotos (bzw. das angezeigte) um. Gibt es keinen passenden Namen, legt Enter die
 //! Eingabe als Unterkategorie an (auch „Tiere/Katze“).
 
 use super::*;
@@ -112,12 +112,15 @@ fn matches(query: &str, cats: &[Category], tags: &[Tag]) -> Vec<Entry> {
 }
 
 impl App {
-    /// Strg+F: Schnellsuche öffnen bzw. wieder schließen.
+    /// Strg+K: Schnellsuche öffnen bzw. wieder schließen.
     pub(super) fn toggle_cat_picker(&mut self) {
-        self.catpick = match self.catpick {
-            Some(_) => None,
-            None => Some(CatPick::default()),
-        };
+        if self.catpick.is_some() {
+            self.catpick = None;
+        } else if self.targets().is_empty() {
+            self.notify_err("Erst ein Foto auswählen, dann Strg+K");
+        } else {
+            self.catpick = Some(CatPick::default());
+        }
     }
 
     /// Die Schnellsuche als schwebendes Feld oben in der Mitte.
@@ -125,14 +128,22 @@ impl App {
         if self.catpick.is_none() {
             return;
         }
-        if self.preview.is_none() && self.compare.is_none() {
+        let targets = self.targets();
+        let n = targets.len();
+        if n == 0 {
             self.catpick = None;
             return;
         }
-        let targets = self.targets();
-        self.ensure_meta(&targets);
-        let n = targets.len();
-        let metas: Vec<&Photo> = targets.iter().filter_map(|id| self.meta.get(id)).collect();
+        // Bei sehr großer Auswahl keine Einzelstände laden (wie im Info-Bereich)
+        let inspect = n <= INSPECT_LIMIT;
+        if inspect {
+            self.ensure_meta(&targets);
+        }
+        let metas: Vec<&Photo> = if inspect {
+            targets.iter().filter_map(|id| self.meta.get(id)).collect()
+        } else {
+            Vec::new()
+        };
         let have_cat = |id: i64| metas.iter().filter(|m| m.categories.contains(&id)).count();
         let have_sub = |id: i64| metas.iter().filter(|m| m.tags.contains(&id)).count();
 
@@ -175,7 +186,10 @@ impl App {
         let screen = ctx.screen_rect();
         let area = egui::Area::new(egui::Id::new("cat_picker"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(screen.center().x - width / 2.0, screen.top() + 90.0))
+            .fixed_pos(egui::pos2(
+                screen.center().x - width / 2.0,
+                screen.top() + 90.0,
+            ))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style())
                     .inner_margin(egui::Margin::same(10))
@@ -188,14 +202,21 @@ impl App {
                                     .size(10.5)
                                     .weak(),
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(format!("{} Foto", fmt_count(n as u64)))
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {}",
+                                            fmt_count(n as u64),
+                                            if n == 1 { "Foto" } else { "Fotos" }
+                                        ))
                                         .monospace()
                                         .size(10.5)
                                         .weak(),
-                                );
-                            });
+                                    );
+                                },
+                            );
                         });
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut st.query)
@@ -210,11 +231,13 @@ impl App {
                         ui.add_space(4.0);
                         if list.is_empty() {
                             ui.label(
-                                RichText::new(if self.categories.is_empty() && self.tags.is_empty() {
-                                    "Noch keine Kategorien angelegt – Namen eingeben und Enter."
-                                } else {
-                                    "Keine Kategorie gefunden."
-                                })
+                                RichText::new(
+                                    if self.categories.is_empty() && self.tags.is_empty() {
+                                        "Noch keine Kategorien angelegt – Namen eingeben und Enter."
+                                    } else {
+                                        "Keine Kategorie gefunden."
+                                    },
+                                )
                                 .weak()
                                 .size(12.5),
                             );
@@ -229,11 +252,17 @@ impl App {
                                         vec2(ui.available_width(), 26.0),
                                         Sense::click(),
                                     );
-                                    if r.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                                    if r.hovered()
+                                        && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO)
+                                    {
                                         st.sel = i;
                                     }
                                     if i == st.sel {
-                                        ui.painter().rect_filled(rect, 3.0, v.selection.bg_fill.gamma_multiply(0.55));
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            3.0,
+                                            v.selection.bg_fill.gamma_multiply(0.55),
+                                        );
                                         if st.scroll {
                                             r.scroll_to_me(None);
                                         }
@@ -246,7 +275,9 @@ impl App {
                                                 have_cat(*id),
                                                 c.map(|c| c.name.clone()).unwrap_or_default(),
                                                 String::new(),
-                                                c.and_then(|c| c.hotkey).map(|k| format!("Taste {k}")).unwrap_or_default(),
+                                                c.and_then(|c| c.hotkey)
+                                                    .map(|k| format!("Taste {k}"))
+                                                    .unwrap_or_default(),
                                             )
                                         }
                                         Entry::Sub(id) => {
@@ -256,9 +287,11 @@ impl App {
                                                 p.map(cat_color).unwrap_or(v.weak_text_color()),
                                                 have_sub(*id),
                                                 t.map(|t| t.name.clone()).unwrap_or_default(),
-                                                p.and_then(|p| self.categories.iter().find(|c| c.id == p))
-                                                    .map(|c| format!("{} › ", c.name))
-                                                    .unwrap_or_default(),
+                                                p.and_then(|p| {
+                                                    self.categories.iter().find(|c| c.id == p)
+                                                })
+                                                .map(|c| format!("{} › ", c.name))
+                                                .unwrap_or_default(),
                                                 "Unterkategorie".into(),
                                             )
                                         }
@@ -281,18 +314,31 @@ impl App {
                                             p.rect_filled(b, 2.0, col);
                                         } else if have > 0 {
                                             p.rect_filled(
-                                                egui::Rect::from_min_max(b.min, egui::pos2(b.center().x, b.max.y)),
+                                                egui::Rect::from_min_max(
+                                                    b.min,
+                                                    egui::pos2(b.center().x, b.max.y),
+                                                ),
                                                 0.0,
                                                 col,
                                             );
                                         }
-                                        p.rect_stroke(b, 2.0, Stroke::new(1.2_f32, col), egui::StrokeKind::Inside);
+                                        p.rect_stroke(
+                                            b,
+                                            2.0,
+                                            Stroke::new(1.2_f32, col),
+                                            egui::StrokeKind::Inside,
+                                        );
                                     }
                                     let font = FontId::proportional(14.0);
                                     let x = rect.left() + 30.0;
-                                    let pg = p.layout_no_wrap(parent, font.clone(), v.weak_text_color());
+                                    let pg =
+                                        p.layout_no_wrap(parent, font.clone(), v.weak_text_color());
                                     let pw = pg.size().x;
-                                    p.galley(egui::pos2(x, rect.center().y - pg.size().y / 2.0), pg, Color32::PLACEHOLDER);
+                                    p.galley(
+                                        egui::pos2(x, rect.center().y - pg.size().y / 2.0),
+                                        pg,
+                                        Color32::PLACEHOLDER,
+                                    );
                                     p.text(
                                         egui::pos2(x + pw, rect.center().y),
                                         Align2::LEFT_CENTER,
@@ -320,9 +366,11 @@ impl App {
                         st.scroll = false;
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Enter: umschalten und schließen  ·  Umschalt+Enter: weitere  ·  Esc")
-                                .weak()
-                                .size(11.5),
+                            RichText::new(
+                                "Enter: anwenden  ·  Umschalt+Enter: weitere  ·  Esc: schließen",
+                            )
+                            .weak()
+                            .size(11.5),
                         );
                     });
             });

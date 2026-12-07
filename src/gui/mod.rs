@@ -1554,14 +1554,15 @@ impl App {
         if self.confirm.is_some() {
             return;
         }
-        // Strg+F funktioniert auch aus Textfeldern heraus: beim Bearbeiten
-        // (Einzel-/Vergleichsansicht) Kategorie-Schnellsuche, sonst Bibliothekssuche
+        // Beides funktioniert auch aus Textfeldern heraus
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            if self.preview.is_some() || self.compare.is_some() {
-                self.toggle_cat_picker();
-            } else {
-                self.focus_search = true;
-            }
+            self.catpick = None;
+            self.focus_search = true;
+            return;
+        }
+        // Strg+K: Kategorie-Schnellsuche für die gewählten Fotos
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+            self.toggle_cat_picker();
             return;
         }
         if ctx.wants_keyboard_input() {
