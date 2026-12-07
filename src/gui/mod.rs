@@ -10,6 +10,7 @@
 //! `theme.rs` = Erscheinungsbild und Widgets, `loader.rs` = Hintergrund-Lader.
 
 mod calendar;
+mod catpick;
 mod compare;
 mod data;
 mod dups;
@@ -383,6 +384,8 @@ struct App {
     data_win: Option<data::DataWindow>,
     /// Verknüpfte RAW-Ordner, Bearbeitungsprogramm, RAW-Index
     raw: rawedit::RawState,
+    /// Kategorie-Schnellsuche (Strg+F in der Einzel-/Vergleichsansicht)
+    catpick: Option<catpick::CatPick>,
     /// Beim Start auf GitHub nach neuen Versionen suchen
     update_check: bool,
     /// Gefundenes neueres Release
@@ -520,6 +523,7 @@ impl App {
             place_dialog: None,
             data_win: None,
             raw,
+            catpick: None,
             update_check,
             update: None,
             update_job: None,
@@ -1550,9 +1554,14 @@ impl App {
         if self.confirm.is_some() {
             return;
         }
-        // Suche fokussieren funktioniert auch aus Textfeldern heraus
+        // Strg+F funktioniert auch aus Textfeldern heraus: beim Bearbeiten
+        // (Einzel-/Vergleichsansicht) Kategorie-Schnellsuche, sonst Bibliothekssuche
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            self.focus_search = true;
+            if self.preview.is_some() || self.compare.is_some() {
+                self.toggle_cat_picker();
+            } else {
+                self.focus_search = true;
+            }
             return;
         }
         if ctx.wants_keyboard_input() {
@@ -2400,6 +2409,7 @@ impl eframe::App for App {
                     self.grid(ui);
                 }
             });
+        self.cat_picker(ctx, &mut actions);
         actions.append(&mut self.deferred);
         for a in actions {
             self.run_action(a);

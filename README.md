@@ -168,6 +168,8 @@ Mehrere Begriffe müssen alle zutreffen. Englische Präfixe (`camera:`, `lens:`,
 
 Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Einzelansicht (`Enter`) lässt sich der Bestand Foto für Foto mit den Zifferntasten durcharbeiten.
 
+**Kategorie-Schnellsuche:** In der Einzel- und Vergleichsansicht öffnet `Strg + F` ein Suchfeld für Haupt- und Unterkategorien. Ein paar Buchstaben tippen, mit `↑`/`↓` wählen, `Enter` schaltet die Kategorie für das angezeigte Foto um und schließt das Feld; `Umschalt + Enter` (oder Klick) lässt es für weitere offen. Gefunden wird auch über die Hauptkategorie („tiere“ zeigt alle Tiere) oder gezielt mit `Tiere/Kat`. Gibt es den Namen noch nicht, legt `Enter` ihn als Unterkategorie an. In der Übersicht bleibt `Strg + F` die Bibliothekssuche.
+
 ### Tastenkürzel
 
 | Taste | Aktion |
@@ -175,7 +177,8 @@ Tipp für große Bestände: Mit dem Filter **„Unkategorisiert“** und der Ein
 | `1`–`9` | Kategorie umschalten (Auswahl bzw. aktuelles Foto) |
 | `0` | Alle Kategorien entfernen |
 | `T` | Unterkategorie zuordnen (`Katze` oder `Tiere/Katze`) |
-| `Strg + F` / `/` | Suchen |
+| `Strg + F` / `/` | Bibliothek durchsuchen |
+| `Strg + F` (Einzel-/Vergleichsansicht) | Kategorie suchen und zuweisen |
 | `I` | Info-Bereich ein/aus |
 | Pfeiltasten, Bild ↑/↓, Pos1/Ende | Navigieren |
 | Umschalt + Pfeile / Umschalt + Klick | Auswahl erweitern |

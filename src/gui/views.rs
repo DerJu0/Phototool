@@ -11,8 +11,9 @@ use phototool::search;
 use phototool::thumbs::{THUMB_LARGE, THUMB_SIZE};
 use phototool::util::{human_bytes, sanitize_filename};
 
-const HOTKEY_HELP: [(&str, &str); 21] = [
+const HOTKEY_HELP: [(&str, &str); 22] = [
     ("1 – 9", "Kategorie umschalten"),
+    ("Strg + F (Einzelansicht)", "Kategorie suchen und zuweisen"),
     ("0", "Alle Kategorien entfernen"),
     ("Strg + 0 – 5", "Sterne vergeben"),
     ("Alt + 0 – 5", "Farbmarke (Rot, Gelb, Grün, Blau, Violett)"),
@@ -22,7 +23,7 @@ const HOTKEY_HELP: [(&str, &str); 21] = [
     ("Z  ·  Doppelklick", "Einzelansicht: Einpassen ↔ 100 %"),
     ("Ziehen", "Einzelansicht: Ausschnitt verschieben"),
     ("T", "Unterkategorie zuordnen (z. B. Tiere/Katze)"),
-    ("Strg + F  oder  /", "Suchen"),
+    ("Strg + F  oder  /", "Bibliothek durchsuchen"),
     ("I", "Info-Bereich ein/aus"),
     ("Pfeiltasten", "Navigieren"),
     ("Umschalt + Pfeile", "Auswahl erweitern"),
