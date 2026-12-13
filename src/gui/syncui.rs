@@ -2,7 +2,7 @@
 
 use super::*;
 use eframe::egui::RichText;
-use phototool::sync::{self, Report, SyncConfig};
+use phototool::sync::{self, Report, SyncConfig, TlsMode};
 
 type Job<T> = JoinHandle<anyhow::Result<T>>;
 
@@ -258,7 +258,63 @@ impl App {
                             );
                         });
                         ui.end_row();
+                        ui.label("Verbindung");
+                        egui::ComboBox::from_id_salt("sync_tls")
+                            .width(300.0)
+                            .selected_text(e.tls.label())
+                            .show_ui(ui, |ui| {
+                                for m in TlsMode::ALL {
+                                    ui.selectable_value(&mut e.tls, m, m.label());
+                                }
+                            });
+                        ui.end_row();
+                        if e.tls == TlsMode::Verify {
+                            ui.label("Zertifikat");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut e.ca_file)
+                                        .hint_text("optional – nur für eigene/selbst signierte Server")
+                                        .desired_width(300.0),
+                                );
+                                if ui
+                                    .small_button("📂")
+                                    .on_hover_text("Zertifikat der Zertifizierungsstelle wählen (.pem, .crt, .der)")
+                                    .clicked()
+                                {
+                                    if let Some(p) = rfd::FileDialog::new()
+                                        .set_title("Zertifikat der Zertifizierungsstelle")
+                                        .add_filter("Zertifikat", &["pem", "crt", "cer", "der"])
+                                        .pick_file()
+                                    {
+                                        e.ca_file = p.display().to_string();
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        }
                     });
+                let e = &self.sync.edit;
+                let warn = match e.tls {
+                    TlsMode::Verify => None,
+                    TlsMode::NoVerify => Some(
+                        "Verschlüsselt, aber ohne Zertifikatsprüfung: schützt vor Mitlesen, nicht vor \
+                         einem vorgetäuschten Server. Nur als Notlösung verwenden.",
+                    ),
+                    TlsMode::Off => Some(
+                        "Unverschlüsselt: Passwort und Zuordnungen gehen im Klartext durchs Netz. \
+                         Nur im eigenen Heimnetz verwenden, nie über das Internet oder einen Webhoster.",
+                    ),
+                };
+                if let Some(w) = warn {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("⚠ {w}"))
+                                .size(12.0)
+                                .color(ui.visuals().warn_fg_color),
+                        )
+                        .wrap(),
+                    );
+                }
                 ui.label(
                     RichText::new(
                         "Das Passwort liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Bibliothek.",

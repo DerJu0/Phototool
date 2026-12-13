@@ -21,7 +21,7 @@ fn main() {
     let pkg = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
     let version = match std::env::var("PHOTOTOOL_VERSION") {
         // Gesetzt vom Release-Workflow (Tag-Name, z. B. „v1.2.0“)
-        Ok(v) if !v.trim().is_empty() => v.trim().trim_start_matches('v').to_string(),
+        Ok(v) if !v.trim().is_empty() => v.trim().trim_start_matches(['v', 'V']).to_string(),
         _ => git_describe()
             .map(|d| from_describe(&d, &pkg))
             .unwrap_or(pkg),
@@ -37,17 +37,17 @@ fn main() {
             .set("ProductVersion", &version)
             .set("CompanyName", "Phototool")
             .set("LegalCopyright", "MIT-Lizenz");
-        // Numerische Dateiversion aus „1.2.3…“
-        let nums: Vec<u64> = version
-            .split(['.', '-', '+'])
+        // Numerische Dateiversion aus „1.2.3…“ („1.2“ → 1.2.0)
+        let core = version.split(['-', '+']).next().unwrap_or("");
+        let mut nums: Vec<u64> = core
+            .split('.')
             .take(3)
             .map(|s| s.parse().unwrap_or(0))
             .collect();
-        if nums.len() == 3 {
-            let v = (nums[0] << 48) | (nums[1] << 32) | (nums[2] << 16);
-            res.set_version_info(winresource::VersionInfo::FILEVERSION, v);
-            res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, v);
-        }
+        nums.resize(3, 0);
+        let v = (nums[0] << 48) | (nums[1] << 32) | (nums[2] << 16);
+        res.set_version_info(winresource::VersionInfo::FILEVERSION, v);
+        res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, v);
         if let Err(e) = res.compile() {
             // Ohne Windows-SDK (rc.exe) trotzdem bauen – nur eben ohne Icon.
             println!("cargo:warning=Icon konnte nicht eingebettet werden: {e}");
@@ -78,7 +78,8 @@ fn git_describe() -> Option<String> {
     for git in candidates {
         let out = Command::new(&git)
             .args([
-                "describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty",
+                "describe", "--tags", "--match", "v[0-9]*", "--match", "V[0-9]*", "--always",
+                "--dirty",
             ])
             .output();
         if let Ok(o) = out {
@@ -100,7 +101,7 @@ fn from_describe(d: &str, pkg: &str) -> String {
         None => (d, false),
     };
     let dirty = if dirty { ".geaendert" } else { "" };
-    match d.strip_prefix('v') {
+    match d.strip_prefix(['v', 'V']) {
         // „v1.2.0“ oder „v1.2.0-3-gabc1234“
         Some(rest) => {
             let parts: Vec<&str> = rest.rsplitn(3, '-').collect();

@@ -52,6 +52,50 @@ pub struct SyncConfig {
     pub database: String,
     /// Automatisch alle n Minuten abgleichen (0 = nur beim Start und von Hand)
     pub interval_min: u32,
+    pub tls: TlsMode,
+    /// Eigene Zertifizierungsstelle (PEM), z. B. für einen selbst betriebenen Server;
+    /// leer = übliche öffentliche Zertifizierungsstellen
+    pub ca_file: String,
+}
+
+/// Verschlüsselung der Verbindung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TlsMode {
+    /// Verschlüsselt, Zertifikat und Servername werden geprüft (Standard)
+    #[default]
+    Verify,
+    /// Verschlüsselt, aber jedes Zertifikat wird akzeptiert
+    NoVerify,
+    /// Unverschlüsselt – nur im eigenen Netz sinnvoll
+    Off,
+}
+
+impl TlsMode {
+    pub const ALL: [TlsMode; 3] = [TlsMode::Verify, TlsMode::NoVerify, TlsMode::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TlsMode::Verify => "Verschlüsselt (Zertifikat prüfen) – empfohlen",
+            TlsMode::NoVerify => "Verschlüsselt, Zertifikat nicht prüfen",
+            TlsMode::Off => "Unverschlüsselt – nur im eigenen Netz",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            TlsMode::Verify => "verify",
+            TlsMode::NoVerify => "noverify",
+            TlsMode::Off => "off",
+        }
+    }
+
+    fn from_key(s: &str) -> Self {
+        match s {
+            "noverify" => TlsMode::NoVerify,
+            "off" => TlsMode::Off,
+            _ => TlsMode::Verify,
+        }
+    }
 }
 
 impl Default for SyncConfig {
@@ -63,6 +107,8 @@ impl Default for SyncConfig {
             user: String::new(),
             database: "phototool".into(),
             interval_min: 5,
+            tls: TlsMode::Verify,
+            ca_file: String::new(),
         }
     }
 }
@@ -92,6 +138,8 @@ impl SyncConfig {
                 "user" => c.user = v.into(),
                 "database" => c.database = v.into(),
                 "interval" => c.interval_min = v.parse().unwrap_or(5),
+                "tls" => c.tls = TlsMode::from_key(v),
+                "ca" => c.ca_file = v.into(),
                 _ => {}
             }
         }
@@ -100,13 +148,15 @@ impl SyncConfig {
 
     fn to_setting(&self) -> String {
         format!(
-            "enabled={}\nhost={}\nport={}\nuser={}\ndatabase={}\ninterval={}",
+            "enabled={}\nhost={}\nport={}\nuser={}\ndatabase={}\ninterval={}\ntls={}\nca={}",
             if self.enabled { 1 } else { 0 },
             self.host.trim(),
             self.port,
             self.user.trim(),
             self.database.trim(),
-            self.interval_min
+            self.interval_min,
+            self.tls.key(),
+            self.ca_file.trim()
         )
     }
 
@@ -488,6 +538,53 @@ pub trait Server {
     fn push(&mut self, items: &[Remote], client: &str) -> Result<i64>;
 }
 
+/// TLS-Einstellungen für den Verbindungsaufbau (`None` = unverschlüsselt).
+fn ssl_opts(cfg: &SyncConfig) -> Result<Option<mysql::SslOpts>> {
+    let ca = cfg.ca_file.trim();
+    Ok(match cfg.tls {
+        TlsMode::Off => None,
+        TlsMode::NoVerify => Some(
+            mysql::SslOpts::default()
+                .with_danger_accept_invalid_certs(true)
+                .with_danger_skip_domain_validation(true),
+        ),
+        TlsMode::Verify => {
+            let mut o = mysql::SslOpts::default();
+            if !ca.is_empty() {
+                let p = std::path::PathBuf::from(ca);
+                if !p.is_file() {
+                    bail!("Zertifikatsdatei {} nicht gefunden", p.display());
+                }
+                o = o.with_root_cert_path(Some(p));
+            }
+            Some(o)
+        }
+    })
+}
+
+/// Verständlicher Zusatz zu typischen TLS-Fehlern.
+fn tls_hint(cfg: &SyncConfig, err: &str) -> &'static str {
+    let e = err.to_lowercase();
+    if cfg.tls == TlsMode::Off {
+        return "";
+    }
+    if e.contains("does not support ssl")
+        || e.contains("ssl is not supported")
+        || e.contains("server does not have this capability")
+    {
+        " – der Server bietet keine Verschlüsselung an"
+    } else if e.contains("certificate")
+        || e.contains("unknownissuer")
+        || e.contains("notvalidforname")
+    {
+        " – das Zertifikat des Servers ist nicht vertrauenswürdig oder gehört zu einem anderen \
+         Namen. Tipp: als Server den Namen aus dem Zertifikat verwenden (oft der Hostname des \
+         Hosters), eine eigene Zertifikatsdatei angeben oder notfalls „Zertifikat nicht prüfen“ wählen"
+    } else {
+        ""
+    }
+}
+
 /// MariaDB-/MySQL-Server.
 pub struct MySqlServer {
     conn: mysql::Conn,
@@ -508,14 +605,16 @@ impl MySqlServer {
             .db_name(Some(cfg.database.trim().to_string()))
             .tcp_connect_timeout(Some(Duration::from_secs(8)))
             .read_timeout(Some(Duration::from_secs(120)))
-            .write_timeout(Some(Duration::from_secs(120)));
-        let mut conn = mysql::Conn::new(opts).with_context(|| {
-            format!(
-                "Keine Verbindung zu {}:{} (Datenbank „{}“)",
+            .write_timeout(Some(Duration::from_secs(120)))
+            .ssl_opts(ssl_opts(cfg)?);
+        let mut conn = mysql::Conn::new(opts).map_err(|e| {
+            let hint = tls_hint(cfg, &e.to_string());
+            anyhow::Error::new(e).context(format!(
+                "Keine Verbindung zu {}:{} (Datenbank „{}“){hint}",
                 cfg.host.trim(),
                 cfg.port,
                 cfg.database.trim()
-            )
+            ))
         })?;
         for sql in [
             "CREATE TABLE IF NOT EXISTS pt_counter (
@@ -533,8 +632,10 @@ impl MySqlServer {
                 KEY idx_version (version)
              ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin",
         ] {
-            conn.query_drop(sql)
-                .context("Tabellen auf dem Server konnten nicht angelegt werden (Rechte?)")?;
+            conn.query_drop(sql).context(
+                "Tabellen auf dem Server konnten nicht angelegt werden – der Benutzer braucht \
+                 auf die Datenbank die Rechte SELECT, INSERT, UPDATE und CREATE",
+            )?;
         }
         Ok(Self {
             conn,
@@ -893,6 +994,26 @@ mod tests {
         assert_eq!(load_password(&c).unwrap(), None);
     }
 
+    /// Echter Verbindungsversuch, z. B. gegen einen öffentlichen Server:
+    /// `PT_HOST=… PT_PORT=… PT_USER=… PT_DB=… PT_TLS=verify cargo test -- --ignored live_connect --nocapture`
+    #[test]
+    #[ignore]
+    fn live_connect() {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let c = SyncConfig {
+            host: env("PT_HOST"),
+            port: env("PT_PORT").parse().unwrap_or(3306),
+            user: env("PT_USER"),
+            database: env("PT_DB"),
+            tls: TlsMode::from_key(&env("PT_TLS")),
+            ..Default::default()
+        };
+        match test_connection(&c, &env("PT_PASS")) {
+            Ok(n) => println!("ERGEBNIS: verbunden, {n} Einträge"),
+            Err(e) => println!("ERGEBNIS: {e:#}"),
+        }
+    }
+
     #[test]
     fn unreachable_server_errors() {
         let c = SyncConfig {
@@ -919,8 +1040,15 @@ mod tests {
             user: "foto".into(),
             database: "phototool".into(),
             interval_min: 10,
+            tls: TlsMode::NoVerify,
+            ca_file: r"C:\Zert\ca.pem".into(),
         };
         assert_eq!(SyncConfig::parse(&c.to_setting()), c);
+        // Ältere Einstellungen ohne „tls“: verschlüsselt mit Prüfung
+        assert_eq!(SyncConfig::parse("host=x").tls, TlsMode::Verify);
+        for m in TlsMode::ALL {
+            assert_eq!(TlsMode::from_key(m.key()), m);
+        }
         assert_eq!(c.ident(), "foto@nas.local:3307/phototool");
         assert!(c.is_complete());
         assert!(!SyncConfig {

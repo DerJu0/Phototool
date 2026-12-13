@@ -144,9 +144,11 @@ Mehrere PCs können ihre Zuordnungen über einen **MariaDB- oder MySQL-Server** 
   ```sql
   CREATE DATABASE phototool CHARACTER SET utf8mb4;
   CREATE USER 'foto'@'%' IDENTIFIED BY 'PASSWORT';
-  GRANT ALL ON phototool.* TO 'foto'@'%';
+  GRANT SELECT, INSERT, UPDATE, CREATE ON phototool.* TO 'foto'@'%';
   ```
-* Das **Passwort** liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Bibliothek. Die Verbindung ist unverschlüsselt – für das Heimnetz gedacht, nicht über das offene Internet.
+  **Rechte:** `SELECT`, `INSERT`, `UPDATE` und `CREATE` auf die Datenbank genügen (kein `DELETE`/`DROP` – Phototool löscht auf dem Server nichts). Bei **cPanel**-Hostern: Datenbank- und Benutzername tragen das Kontopräfix (`konto_phototool`), und unter „Remote MySQL“ muss die eigene öffentliche IP freigegeben sein.
+* **Verschlüsselung (TLS):** Standard ist „Verschlüsselt (Zertifikat prüfen)“ – ohne verschlüsselte Verbindung wird gar nicht erst verbunden. Für einen eigenen Server mit selbst signiertem Zertifikat lässt sich die Zertifikatsdatei der eigenen Zertifizierungsstelle (.pem/.crt) angeben. Notlösungen: „Verschlüsselt, Zertifikat nicht prüfen“ (schützt vor Mitlesen, nicht vor einem vorgetäuschten Server) und „Unverschlüsselt“ (nur im eigenen Heimnetz).
+* Das **Passwort** liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Bibliothek.
 * **Wann:** beim Start, alle *n* Minuten (einstellbar, 0 = nur beim Start) und per „🔄 Jetzt synchronisieren“. Der Abgleich läuft im Hintergrund; die Statusleiste zeigt **⟳ SYNC 14:32** (Klick öffnet das Fenster) bzw. **⚠ SYNC** bei einem Fehler.
 * **Gleiches Foto erkennen:** Dateiname + Dateigröße + Aufnahmedatum. Laufwerksbuchstaben und Ordner dürfen sich zwischen den PCs unterscheiden; umbenannte oder neu gespeicherte Dateien gelten als anderes Foto.
 * **Konflikte:** Beim allerersten Abgleich wird zusammengeführt (Kategorien beider PCs, die höhere Sternzahl …). Ändern später zwei PCs dasselbe Foto zwischen zwei Abgleichen, setzt sich der zuletzt hochgeladene Stand durch. Eine Taste 1–9, die auf einem PC schon anders vergeben ist, bleibt dort frei.
@@ -364,7 +366,7 @@ cargo clippy --all-targets      # Lints
 cargo fmt                       # Formatierung
 ```
 
-Release-Builds entstehen automatisch per GitHub Actions, wenn ein Tag `v*` gepusht wird (oder auf GitHub unter „Releases → Draft a new release“ ein Tag wie `v0.2.0` angelegt wird).
+Release-Builds entstehen automatisch per GitHub Actions, wenn ein Tag `v*` oder `V*` gepusht wird (oder auf GitHub unter „Releases → Draft a new release“ ein Tag wie `V1.2` angelegt wird) – für Windows, Linux und macOS. Eine von Hand hochgeladene .exe sollte mit `PHOTOTOOL_VERSION=V1.2` (bzw. auf dem getaggten Commit) gebaut sein, sonst kennt sie ihre eigene Version nicht und meldet ständig ein Update.
 
 **Versionsnummer:** Sie kommt aus dem Git-Tag, nicht aus `Cargo.toml` – so stimmt die Anzeige im Programm (Werkzeugleiste, `phototool --version`, Dateieigenschaften der .exe) immer mit dem GitHub-Release überein. Release-Builds zeigen genau den Tag (`v0.2.0` → `0.2.0`), lokale Builds den letzten Tag plus Commit (`0.2.0+3.abc1234`), ohne Tag `0.1.0-dev+abc1234`; nicht committete Änderungen werden mit `.geaendert` markiert.
 
