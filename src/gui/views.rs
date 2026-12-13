@@ -269,6 +269,14 @@ impl App {
                                 actions.push(Action::OpenRawWindow);
                                 ui.close_menu();
                             }
+                            if ui
+                                .button("🔄 Synchronisierung …")
+                                .on_hover_text("Kategorien, Sterne & Orte über einen MariaDB-/MySQL-Server mit anderen PCs abgleichen")
+                                .clicked()
+                            {
+                                actions.push(Action::OpenSyncWindow);
+                                ui.close_menu();
+                            }
                             ui.separator();
                             if ui
                                 .button("💾 Daten & Speicherort …")
@@ -832,6 +840,15 @@ impl App {
                 } else if !self.watcher.enabled() {
                     ui.label(RichText::new("○ BEOBACHTUNG AUS").monospace().size(10.5))
                         .on_hover_text("Einschalten unter ⚙ → Ordner automatisch beobachten");
+                }
+                if let Some((text, tip)) = self.sync_badge() {
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(text).monospace().size(10.5).color(theme::accent()))
+                            .sense(Sense::click()),
+                    );
+                    if r.on_hover_text(tip).clicked() {
+                        actions.push(Action::OpenSyncWindow);
+                    }
                 }
                 if !self.watcher.failed.is_empty() {
                     ui.label(RichText::new(format!("⚠ {} nicht beobachtbar", self.watcher.failed.len())).monospace().size(10.5))

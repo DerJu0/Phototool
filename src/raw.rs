@@ -246,19 +246,7 @@ pub fn open(raw: &Path, editor: Option<&Path>) -> Result<()> {
                 .spawn()
                 .with_context(|| format!("{} lässt sich nicht starten", exe.display()))?;
         }
-        None => {
-            #[cfg(windows)]
-            let prog = "explorer";
-            #[cfg(target_os = "macos")]
-            let prog = "open";
-            #[cfg(all(unix, not(target_os = "macos")))]
-            let prog = "xdg-open";
-            let mut c = Command::new(prog);
-            c.arg(raw);
-            detach(c)
-                .spawn()
-                .context("Standardprogramm lässt sich nicht starten")?;
-        }
+        None => crate::shell::open(raw).context("Standardprogramm lässt sich nicht starten")?,
     }
     Ok(())
 }

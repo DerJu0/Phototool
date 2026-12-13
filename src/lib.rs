@@ -19,6 +19,8 @@ pub mod library;
 pub mod raw;
 pub mod scanner;
 pub mod search;
+pub mod shell;
+pub mod sync;
 pub mod thumbs;
 pub mod update;
 pub mod util;

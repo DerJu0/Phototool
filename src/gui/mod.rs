@@ -21,6 +21,7 @@ mod places;
 mod props;
 mod rawedit;
 mod stats;
+mod syncui;
 mod theme;
 mod updater;
 mod views;
@@ -207,6 +208,8 @@ enum Action {
     OpenRaw,
     /// Fenster „RAW-Dateien“ öffnen
     OpenRawWindow,
+    /// Fenster „Synchronisierung“ öffnen
+    OpenSyncWindow,
     /// RAW-Ordner wählen und verknüpfen (für einen Bibliotheksordner oder alle)
     LinkRaw(Option<i64>),
     /// Verknüpfung eines RAW-Ordners lösen (Index)
@@ -392,6 +395,8 @@ struct App {
     data_win: Option<data::DataWindow>,
     /// Verknüpfte RAW-Ordner, Bearbeitungsprogramm, RAW-Index
     raw: rawedit::RawState,
+    /// Synchronisierung über MariaDB/MySQL (optional)
+    sync: syncui::SyncState,
     /// Kategorie-Schnellsuche (Strg+F in der Einzel-/Vergleichsansicht)
     catpick: Option<catpick::CatPick>,
     /// Beim Start auf GitHub nach neuen Versionen suchen
@@ -456,6 +461,7 @@ impl App {
             .collect();
         let map = map::MapView::new(lib.dir.join("tiles"), cc.egui_ctx.clone());
         let raw = rawedit::RawState::load(&db, &cc.egui_ctx);
+        let sync = syncui::SyncState::load(&db, &cc.egui_ctx);
         let sort = match setting("sort").as_deref() {
             Some("desc") => SortOrder::DateDesc,
             Some("name") => SortOrder::Name,
@@ -541,6 +547,7 @@ impl App {
             place_dialog: None,
             data_win: None,
             raw,
+            sync,
             catpick: None,
             update_check,
             update: None,
@@ -1841,7 +1848,7 @@ impl App {
                     });
                 }
             }
-            Action::Reveal(path) => reveal(&path),
+            Action::Reveal(path) => self.reveal(&path),
             Action::CreateCategory => {
                 let name = self.new_category.trim().to_string();
                 if name.is_empty() {
@@ -2017,7 +2024,7 @@ impl App {
                     self.open_preview(idx);
                 }
             }
-            Action::OpenExternal(path) => open_external(&path),
+            Action::OpenExternal(path) => self.open_external(&path),
             Action::OpenProps(id) => {
                 self.ensure_meta(&[id]);
                 if let Some(m) = self.meta.get(&id) {
@@ -2088,6 +2095,7 @@ impl App {
             Action::Hint(text) => self.notify(text),
             Action::OpenRaw => self.open_raw_targets(),
             Action::OpenRawWindow => self.raw.window = true,
+            Action::OpenSyncWindow => self.sync.window = true,
             Action::LinkRaw(root) => self.link_raw_dir(root),
             Action::UnlinkRaw(i) => self.unlink_raw_dir(i),
             Action::OpenDataWindow => {
@@ -2282,47 +2290,25 @@ fn has_recycle_bin(path: &str) -> bool {
     }
 }
 
-/// Öffnet eine Datei mit dem Standardprogramm des Systems.
-fn open_external(path: &str) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
+impl App {
+    /// Öffnet eine Datei mit dem Standardprogramm (Fehler als Meldung).
+    fn open_external(&mut self, path: &str) {
+        if let Err(e) = phototool::shell::open(std::path::Path::new(path)) {
+            self.notify_err(format!("Öffnen fehlgeschlagen: {e:#}"));
+        }
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
-}
 
-/// Zeigt eine Datei im Dateimanager an.
-fn reveal(path: &str) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{path}\""))
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let p = std::path::Path::new(path);
-        let dir = if p.is_dir() {
-            p
-        } else {
-            p.parent().unwrap_or(p)
-        };
-        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    /// Zeigt eine Datei markiert im Explorer bzw. öffnet einen Ordner.
+    fn reveal(&mut self, path: &str) {
+        use phototool::shell::{reveal, Revealed};
+        match reveal(std::path::Path::new(path)) {
+            Ok(Revealed::Exact) => {}
+            Ok(Revealed::Parent(dir)) => self.notify_err(format!(
+                "Datei nicht mehr vorhanden – Ordner geöffnet: {}",
+                dir.display()
+            )),
+            Err(e) => self.notify_err(format!("Explorer: {e:#}")),
+        }
     }
 }
 
@@ -2367,6 +2353,7 @@ impl eframe::App for App {
         self.handle_keys(ctx);
         self.poll_update_check();
         self.poll_raw_index();
+        self.poll_sync(ctx);
         if self.accent_unsaved && !ctx.input(|i| i.pointer.any_down()) {
             self.accent_unsaved = false;
             self.save_setting("accent", &theme::accent_hex(theme::accent()));
@@ -2444,6 +2431,7 @@ impl eframe::App for App {
         self.place_dialog(ctx);
         self.data_window(ctx);
         self.raw_window(ctx);
+        self.sync_window(ctx);
         self.props_window(ctx);
         self.stats_window(ctx);
         self.help_window(ctx);

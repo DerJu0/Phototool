@@ -73,7 +73,9 @@ impl App {
                 update::VERSION
             ));
         if resp.clicked() {
-            open_external(&r.url);
+            if let Err(e) = phototool::shell::open_url(&r.url) {
+                self.notify_err(format!("Release-Seite: {e:#}"));
+            }
         }
     }
 

@@ -88,6 +88,11 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- Synchronisierung: Stand (Hash) jedes Eintrags beim letzten Abgleich
+CREATE TABLE IF NOT EXISTS sync_state (
+    id   TEXT PRIMARY KEY,
+    hash INTEGER NOT NULL
+) WITHOUT ROWID;
 "#;
 
 /// (id, Pfad, Größe, Inhalts-Hash)
@@ -384,6 +389,28 @@ impl Filter {
             ..Default::default()
         } == *self
             && self.query.trim().is_empty()
+    }
+}
+
+/// Zuordnungen eines Fotos, wie sie synchronisiert werden (siehe `crate::sync`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SyncPhoto {
+    pub categories: Vec<String>,
+    pub tags: Vec<String>,
+    pub rating: u8,
+    pub label: u8,
+    /// Gespeicherter Ort (Name)
+    pub place: Option<String>,
+    /// Von Hand gesetzte Position (EXIF-Positionen werden nicht übertragen)
+    pub pos: Option<(f64, f64)>,
+}
+
+/// (id, Dateiname, Größe, Datum, Zuordnungen)
+pub type SyncRow = (i64, String, u64, String, SyncPhoto);
+
+impl SyncPhoto {
+    pub fn is_empty(&self) -> bool {
+        *self == SyncPhoto::default()
     }
 }
 
@@ -1629,6 +1656,301 @@ impl Db {
             with_exif_date: with_exif_date as u64,
             outdated: outdated as u64,
         })
+    }
+
+    // ------------------------------------------------------------ Synchronisierung
+    //
+    // Die Abgleich-Logik steht in `crate::sync`; hier nur die lokalen Lese- und
+    // Schreibzugriffe. Die `sync_apply_*`-Funktionen öffnen keine eigene
+    // Transaktion, damit `sync_begin`/`sync_commit` viele Änderungen bündeln können.
+
+    /// Zuordnungen je Foto: (id, Name, Größe, Datum, Zuordnungen).
+    pub fn sync_photos(&self) -> Result<Vec<SyncRow>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.id, p.name, p.size, p.date, p.rating, p.label, pl.name,
+                    p.gps_manual, p.gps_lat, p.gps_lon,
+                    (SELECT group_concat(c.name, char(31)) FROM photo_categories pc
+                       JOIN categories c ON c.id = pc.category_id WHERE pc.photo_id = p.id),
+                    (SELECT group_concat(t.name, char(31)) FROM photo_tags pt
+                       JOIN tags t ON t.id = pt.tag_id WHERE pt.photo_id = p.id)
+             FROM photos p LEFT JOIN places pl ON pl.id = p.place_id",
+        )?;
+        let split = |s: Option<String>| -> Vec<String> {
+            s.map(|s| s.split('\u{1f}').map(str::to_string).collect())
+                .unwrap_or_default()
+        };
+        let rows = st.query_map([], |r| {
+            let manual: bool = r.get(7)?;
+            let lat: Option<f64> = r.get(8)?;
+            let lon: Option<f64> = r.get(9)?;
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? as u64,
+                r.get::<_, String>(3)?,
+                SyncPhoto {
+                    categories: split(r.get(10)?),
+                    tags: split(r.get(11)?),
+                    rating: r.get::<_, i64>(4)?.clamp(0, 5) as u8,
+                    label: r.get::<_, i64>(5)?.clamp(0, 5) as u8,
+                    place: r.get(6)?,
+                    pos: match (manual, lat, lon) {
+                        (true, Some(a), Some(b)) => Some((a, b)),
+                        _ => None,
+                    },
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Unterkategorien mit dem Namen ihrer Hauptkategorie.
+    pub fn sync_tag_defs(&self) -> Result<Vec<(String, Option<String>)>> {
+        let mut st = self.conn.prepare(
+            "SELECT t.name, c.name FROM tags t LEFT JOIN categories c ON c.id = t.parent_id",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn sync_state(&self) -> Result<HashMap<String, i64>> {
+        let mut st = self.conn.prepare("SELECT id, hash FROM sync_state")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn sync_save_state(&mut self, rows: &[(String, i64)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO sync_state(id, hash) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET hash = excluded.hash",
+            )?;
+            for (id, h) in rows {
+                st.execute(params![id, h])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Vergisst den Abgleich-Stand (z. B. bei einem anderen Server).
+    pub fn sync_reset(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM sync_state", [])?;
+        Ok(())
+    }
+
+    pub fn sync_begin(&self) -> Result<()> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(())
+    }
+
+    pub fn sync_commit(&self) -> Result<()> {
+        self.conn.execute_batch("COMMIT")?;
+        Ok(())
+    }
+
+    pub fn sync_rollback(&self) {
+        let _ = self.conn.execute_batch("ROLLBACK");
+    }
+
+    fn category_id(&self, name: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM categories WHERE name = ?1 COLLATE NOCASE",
+                [name.trim()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Kategorie anlegen bzw. Taste übernehmen (nur wenn die Taste lokal frei ist).
+    pub fn sync_apply_category(&self, name: &str, hotkey: Option<u8>) -> Result<i64> {
+        let name = name.trim();
+        let free = |k: u8, me: Option<i64>| -> Result<bool> {
+            let other: Option<i64> = self
+                .conn
+                .query_row("SELECT id FROM categories WHERE hotkey = ?1", [k], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            Ok(other.is_none() || other == me)
+        };
+        match self.category_id(name)? {
+            Some(id) => {
+                if let Some(k) = hotkey.filter(|k| (1..=9).contains(k)) {
+                    if free(k, Some(id))? {
+                        self.conn.execute(
+                            "UPDATE categories SET hotkey = ?1 WHERE id = ?2",
+                            params![k, id],
+                        )?;
+                    }
+                }
+                Ok(id)
+            }
+            None => {
+                let k = match hotkey.filter(|k| (1..=9).contains(k)) {
+                    Some(k) if free(k, None)? => Some(k),
+                    _ => None,
+                };
+                self.conn.execute(
+                    "INSERT INTO categories(name, hotkey) VALUES (?1, ?2)",
+                    params![name, k],
+                )?;
+                Ok(self.conn.last_insert_rowid())
+            }
+        }
+    }
+
+    /// Unterkategorie anlegen bzw. ihre Hauptkategorie setzen.
+    pub fn sync_apply_tag(&self, name: &str, parent: Option<&str>) -> Result<i64> {
+        let pid = match parent {
+            Some(p) => Some(match self.category_id(p)? {
+                Some(id) => id,
+                None => self.sync_apply_category(p, None)?,
+            }),
+            None => None,
+        };
+        let id = match self.tag_by_name(name)? {
+            Some(t) => {
+                if t.parent != pid {
+                    self.conn.execute(
+                        "UPDATE tags SET parent_id = ?1 WHERE id = ?2",
+                        params![pid, t.id],
+                    )?;
+                }
+                t.id
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO tags(name, parent_id) VALUES (?1, ?2)",
+                    params![name.trim(), pid],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        if let Some(p) = pid {
+            // Wie in der App: Fotos der Unterkategorie gehören auch zur Hauptkategorie
+            self.conn.execute(
+                "INSERT OR IGNORE INTO photo_categories(photo_id, category_id)
+                 SELECT photo_id, ?1 FROM photo_tags WHERE tag_id = ?2",
+                params![p, id],
+            )?;
+        }
+        Ok(id)
+    }
+
+    /// Gespeicherten Ort anlegen bzw. verschieben (seine Fotos wandern mit).
+    pub fn sync_apply_place(&self, name: &str, lat: f64, lon: f64) -> Result<i64> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM places WHERE name = ?1 COLLATE NOCASE",
+                [name.trim()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match id {
+            Some(id) => {
+                self.conn.execute(
+                    "UPDATE places SET lat = ?1, lon = ?2 WHERE id = ?3",
+                    params![lat, lon, id],
+                )?;
+                self.conn.execute(
+                    "UPDATE photos SET gps_lat = ?1, gps_lon = ?2 WHERE place_id = ?3",
+                    params![lat, lon, id],
+                )?;
+                Ok(id)
+            }
+            None => {
+                self.conn.execute(
+                    "INSERT INTO places(name, lat, lon) VALUES (?1, ?2, ?3)",
+                    params![name.trim(), lat, lon],
+                )?;
+                Ok(self.conn.last_insert_rowid())
+            }
+        }
+    }
+
+    /// Setzt die Zuordnungen von Fotos genau auf `m`.
+    pub fn sync_apply_photo(&self, ids: &[i64], m: &SyncPhoto) -> Result<()> {
+        let mut cats = Vec::with_capacity(m.categories.len());
+        for c in &m.categories {
+            cats.push(match self.category_id(c)? {
+                Some(id) => id,
+                None => self.sync_apply_category(c, None)?,
+            });
+        }
+        let mut tags = Vec::with_capacity(m.tags.len());
+        for t in &m.tags {
+            tags.push(match self.tag_by_name(t)? {
+                Some(t) => t.id,
+                None => self.sync_apply_tag(t, None)?,
+            });
+        }
+        let place = match &m.place {
+            Some(n) => {
+                let found: Option<(i64, f64, f64)> = self
+                    .conn
+                    .query_row(
+                        "SELECT id, lat, lon FROM places WHERE name = ?1 COLLATE NOCASE",
+                        [n.trim()],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                match (found, m.pos) {
+                    (Some(f), _) => Some(f),
+                    (None, Some((lat, lon))) => {
+                        Some((self.sync_apply_place(n, lat, lon)?, lat, lon))
+                    }
+                    (None, None) => None,
+                }
+            }
+            None => None,
+        };
+        for &id in ids {
+            self.conn
+                .execute("DELETE FROM photo_categories WHERE photo_id = ?1", [id])?;
+            self.conn
+                .execute("DELETE FROM photo_tags WHERE photo_id = ?1", [id])?;
+            for c in &cats {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO photo_categories(photo_id, category_id) VALUES (?1, ?2)",
+                    params![id, c],
+                )?;
+            }
+            for t in &tags {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO photo_tags(photo_id, tag_id) VALUES (?1, ?2)",
+                    params![id, t],
+                )?;
+            }
+            self.conn.execute(
+                "UPDATE photos SET rating = ?1, label = ?2 WHERE id = ?3",
+                params![m.rating, m.label, id],
+            )?;
+            match (place, m.pos) {
+                (Some((pid, lat, lon)), _) => self.conn.execute(
+                    "UPDATE photos SET place_id = ?1, gps_lat = ?2, gps_lon = ?3, gps_manual = 1
+                     WHERE id = ?4",
+                    params![pid, lat, lon, id],
+                )?,
+                (None, Some((lat, lon))) => self.conn.execute(
+                    "UPDATE photos SET place_id = NULL, gps_lat = ?1, gps_lon = ?2, gps_manual = 1
+                     WHERE id = ?3",
+                    params![lat, lon, id],
+                )?,
+                // Kein manueller Ort mehr: EXIF-Position beim nächsten Scan neu lesen
+                (None, None) => self.conn.execute(
+                    "UPDATE photos SET place_id = NULL, gps_lat = NULL, gps_lon = NULL,
+                            gps_manual = 0, meta_version = 0
+                     WHERE id = ?1 AND gps_manual = 1",
+                    [id],
+                )?,
+            };
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------ Kategorien

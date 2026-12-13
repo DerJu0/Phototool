@@ -124,6 +124,8 @@ enum Cmd {
         #[arg(short, long, default_value_t = 100)]
         limit: usize,
     },
+    /// Mit dem MariaDB-/MySQL-Server abgleichen (einrichten unter ⚙ → Synchronisierung)
+    Sync,
     /// Fotos suchen und Pfade ausgeben, z. B.: phototool search "kamera:sony #natur"
     Search {
         query: String,
@@ -220,6 +222,11 @@ fn run() -> Result<()> {
         Cmd::Scan { threads } => cmd_scan(&lib, threads.unwrap_or_else(scanner::default_threads)),
         Cmd::Thumbs { threads } => {
             cmd_thumbs(&lib, threads.unwrap_or_else(scanner::default_threads))
+        }
+        Cmd::Sync => {
+            let r = phototool::sync::sync_library(&lib.db_path())?;
+            println!("Synchronisiert: {}", r.summary());
+            Ok(())
         }
         Cmd::Stats => {
             let db = Db::open(&lib.db_path())?;

@@ -136,6 +136,23 @@ Wer RAW + JPG fotografiert oder die RAWs getrennt aufbewahrt, kann über das JPG
 * **Bearbeitungsprogramm:** Standard ist das in Windows für die RAW-Endung eingestellte Programm. Im selben Fenster lässt sich gezielt ein Programm wählen (z. B. Lightroom Classic, Darktable, RawTherapee, Capture One, Affinity Photo).
 * Neue RAW-Dateien in den verknüpften Ordnern: im Fenster „⟳ Neu einlesen“ (wird außerdem bei jedem Start erledigt); neue RAWs direkt neben den Fotos findet `F5`.
 
+### Synchronisierung mit anderen PCs (optional)
+
+Mehrere PCs können ihre Zuordnungen über einen **MariaDB- oder MySQL-Server** abgleichen (z. B. das MariaDB-Paket auf einem Synology-/QNAP-NAS). Übertragen werden nur **Kategorien, Unterkategorien (mit Taste und Hauptkategorie), Sterne, Farbmarken, gespeicherte Orte und von Hand gesetzte Standorte** – keine Fotos, keine Vorschaubilder.
+
+* **Einrichten:** ⚙ → **„🔄 Synchronisierung …“** → Server, Port (Standard 3306), Datenbank, Benutzer, Passwort → „Verbindung testen“ → **„Einschalten & synchronisieren“**. Die Tabellen (`pt_items`, `pt_counter`) legt Phototool selbst an; auf dem Server genügt einmalig:
+  ```sql
+  CREATE DATABASE phototool CHARACTER SET utf8mb4;
+  CREATE USER 'foto'@'%' IDENTIFIED BY 'PASSWORT';
+  GRANT ALL ON phototool.* TO 'foto'@'%';
+  ```
+* Das **Passwort** liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Bibliothek. Die Verbindung ist unverschlüsselt – für das Heimnetz gedacht, nicht über das offene Internet.
+* **Wann:** beim Start, alle *n* Minuten (einstellbar, 0 = nur beim Start) und per „🔄 Jetzt synchronisieren“. Der Abgleich läuft im Hintergrund; die Statusleiste zeigt **⟳ SYNC 14:32** (Klick öffnet das Fenster) bzw. **⚠ SYNC** bei einem Fehler.
+* **Gleiches Foto erkennen:** Dateiname + Dateigröße + Aufnahmedatum. Laufwerksbuchstaben und Ordner dürfen sich zwischen den PCs unterscheiden; umbenannte oder neu gespeicherte Dateien gelten als anderes Foto.
+* **Konflikte:** Beim allerersten Abgleich wird zusammengeführt (Kategorien beider PCs, die höhere Sternzahl …). Ändern später zwei PCs dasselbe Foto zwischen zwei Abgleichen, setzt sich der zuletzt hochgeladene Stand durch. Eine Taste 1–9, die auf einem PC schon anders vergeben ist, bleibt dort frei.
+* Gelöschte Kategorien, Unterkategorien und Orte werden **nicht** übertragen – nur, dass sie keinem Foto mehr zugeordnet sind. Umbenennen wirkt auf den anderen PCs wie eine neue Kategorie.
+* Kommandozeile: `phototool sync`.
+
 ### Quer- und Hochformat
 
 Das Format wird automatisch aus den Bildmaßen bestimmt – die EXIF-Drehung wird berücksichtigt, ein hochkant gehaltenes Kamerafoto zählt also als Hochformat. Bis 3 % Unterschied gilt ein Bild als quadratisch. In der Seitenleiste unter **FORMAT** (mit Anzahl) oder per Suche `format:quer`, `format:hoch`, `format:quadrat`. Fotos ohne gespeicherte Maße aus älteren Versionen werden beim nächsten Scan einmalig nachgelesen (nur der Dateikopf).
@@ -230,6 +247,7 @@ phototool location                               # aktuellen Speicherort anzeige
 phototool location E:\Phototool                  # Bibliothek dorthin kopieren und künftig dort nutzen
 phototool location --reset                       # zurück zum Standardordner
 phototool search "kamera:sony #natur"            # Fotos suchen
+phototool sync                                   # mit dem MariaDB-/MySQL-Server abgleichen (einrichten in der App)
 phototool raw --add D:\RAW --for D:\Fotos       # RAW-Ordner für einen Bibliotheksordner verknüpfen
 phototool raw --add D:\RAW                       # … oder für alle Ordner (--remove zum Lösen)
 phototool raw --editor "C:\Program Files\darktable\bin\darktable.exe"   # Bearbeitungsprogramm ("" = Standard)
@@ -308,6 +326,8 @@ src/
 ├── duplicates.rs  Identische (xxh3) und ähnliche (dHash, Mehrfach-Index) Fotos
 ├── search.rs      Such-Syntax (kamera:, objektiv:, kategorie:, sub:/#, name:, pfad:, -Ausschluss)
 ├── raw.rs         RAW-Dateien zu Fotos finden (verknüpfte Ordner, Exportnamen) und öffnen
+├── sync.rs        Abgleich der Zuordnungen über MariaDB/MySQL (Versionen, Konflikte, Passwort im Schlüsselbund)
+├── shell.rs       Dateien/Ordner im Explorer zeigen bzw. öffnen
 ├── scanner.rs     Paralleler, inkrementeller Scan (jwalk + rayon)
 ├── exifinfo.rs    EXIF: Datum, Kamera, Objektiv, GPS, Ausrichtung, Detail-Eigenschaften, Vorschauen
 ├── thumbs.rs      Thumbnail-Erzeugung und -Cache

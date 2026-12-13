@@ -296,10 +296,13 @@ impl App {
 
     fn data_action(&mut self, ctx: &egui::Context, what: &str) {
         let lib = self.lib.clone();
+        if what == "reveal" {
+            self.reveal(&lib.dir.to_string_lossy());
+            return;
+        }
         let Some(w) = &mut self.data_win else { return };
         w.message = None;
         match what {
-            "reveal" => reveal(&lib.dir.to_string_lossy()),
             "pick_dir" => {
                 if let Some(d) = rfd::FileDialog::new()
                     .set_title("Neuen Speicherort für die Bibliothek wählen")
